@@ -11,3 +11,9 @@ output/
 # secretos y configuración personal
 .env
 .claude/settings.local.json
+
+# VSCode
+.idea/
+
+# Material extra
+Tarea.pdf
