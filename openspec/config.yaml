@@ -43,7 +43,7 @@ rules:
   proposal:
     - Enumera las tablas/columnas de salida y los consumidores afectados (Dirección Comercial, Finanzas)
     - Marca como **BREAKING** cualquier cambio en los contratos de datos (docs/data-contracts/) o en el esquema de output/
-    - Respeta las reglas invariables: inbox inmutable, interfaz de ejecución fija e idempotencia
+    - "Respeta las reglas invariables: inbox inmutable, interfaz de ejecución fija e idempotencia"
   specs:
     - Los escenarios usan datos concretos (fechas, order_id, customer_id, country, importes) para poder convertirse en tests
     - Especifica el comportamiento ante datos inválidos, ficheros ausentes, monedas sin tipo de cambio y país no informado

@@ -1,0 +1,180 @@
+# Spec Delta
+
+## Purpose
+
+Capacidad que calcula, por cliente y día, las métricas de compra y devolución
+en euros a partir de `orders.csv` y `refunds.json`, y produce tres ficheros de
+salida: métricas, registros rechazados e informe de calidad.
+
+## ADDED Requirements
+
+### Requirement: Ingesta de devoluciones
+
+El pipeline SHALL leer `refunds.json` de cada subcarpeta de `--inbox` que
+contenga ese fichero. Los días sin devoluciones no traen el fichero; su
+ausencia no es un error.
+
+Cada elemento del JSON tiene los campos `refund_id`, `order_id`,
+`refunded_at` (ISO 8601 UTC), `amount` (número) y `currency` (ISO 4217).
+
+#### Scenario: Día sin refunds.json
+
+- **WHEN** la carpeta `data/inbox/2026-09-07/` no contiene `refunds.json`
+- **THEN** el pipeline termina con código 0 y no hay registros de ese día
+  en `rejected.csv` atribuibles a devoluciones ausentes
+
+---
+
+### Requirement: Deduplicación de devoluciones
+
+El pipeline SHALL deduplicar las devoluciones por `refund_id`. Si el mismo
+`refund_id` aparece en más de un día de inbox, se usa solo la primera
+ocurrencia (orden cronológica de carpeta). Las demás se descartan
+silenciosamente (no van a `rejected.csv`).
+
+#### Scenario: refund_id duplicado en dos días
+
+- **WHEN** `R-1006` aparece con los mismos datos en `2026-09-05/refunds.json`
+  y en `2026-09-06/refunds.json`
+- **THEN** `daily_customer_metrics.csv` contiene exactamente una fila para el
+  cliente de `K-10157` (C028) en la fecha `2026-09-05` con
+  `refunded_amount = 12.00` (un solo cómputo)
+- **AND** `quality_report.json` no reporta ningún fallo por doble cómputo de
+  `R-1006`
+
+---
+
+### Requirement: Conversión a EUR
+
+El pipeline SHALL convertir todos los importes a EUR usando
+`data/reference/fx_rates.csv` (`importe × rate_to_eur`). Las monedas
+conocidas son EUR (1.0), GBP (1.17) y USD (0.92). La moneda se lee del
+campo `currency` del pedido para `gross_amount` y del campo `currency` de
+la devolución para `refunded_amount`.
+
+Si la moneda de un registro (pedido o devolución) no existe en
+`fx_rates.csv`, ese registro MUST ir a `rejected.csv` con
+`reason = "currency not found: <XYZ>"`.
+
+#### Scenario: Devolución en GBP
+
+- **WHEN** la devolución `R-1017` tiene `amount = 33.62` y `currency = GBP`
+  (rate 1.17)
+- **THEN** el importe devuelto para ese registro se computa como
+  `33.62 × 1.17 = 39.34 EUR` (redondeo a 2 decimales)
+
+---
+
+### Requirement: Métricas diarias por cliente — estructura de salida
+
+El pipeline SHALL producir `daily_customer_metrics.csv` con una fila por
+`(metric_date, customer_id)` y las columnas: `metric_date`, `customer_id`,
+`country`, `orders_count`, `gross_amount`, `refunded_amount`, `net_amount`,
+`refunds_count`, `last_purchase_date`. Solo pedidos con
+`status = confirmed` contribuyen a `orders_count` y `gross_amount`.
+`country` es `UNKNOWN` si el cliente no está en `customers.csv`.
+
+#### Scenario: Fila de métricas para C011 el 2026-09-04
+
+- **WHEN** C011 (Pablo Vidal, ES) tiene el pedido `K-10077` (49.04 EUR,
+  `created_at = 2026-09-04`) y la devolución `R-1001` (20.00 EUR,
+  `refunded_at = 2026-09-04T10:15:00Z`)
+- **THEN** `daily_customer_metrics.csv` contiene la fila:
+  `2026-09-04, C011, ES, 1, 49.04, 20.00, 29.04, 1, 2026-09-04`
+
+---
+
+### Requirement: Métricas diarias por cliente — atribución de fechas
+
+`orders_count` y `gross_amount` se agrupan por la fecha de creación del
+pedido (`created_at`). `refunded_amount` y `refunds_count` se agrupan por
+la fecha de la devolución (`refunded_at`). Un cliente SHALL tener una fila
+por cada día en que tenga pedidos confirmados; las devoluciones de ese día
+se añaden aunque no haya pedidos ese mismo día.
+
+#### Scenario: Métricas del día 2026-09-04 para C011
+
+- **WHEN** se procesa el inbox completo (días 01–07)
+- **THEN** `daily_customer_metrics.csv` contiene la fila:
+
+  ```
+  metric_date,customer_id,country,orders_count,gross_amount,refunded_amount,net_amount,refunds_count,last_purchase_date
+  2026-09-04,C011,ES,1,49.04,20.00,29.04,1,2026-09-04
+  ```
+
+  _(C011 tiene 1 pedido el día 04: K-10077, 49.04 EUR. La devolución R-1001
+  de K-10068 se realizó el 2026-09-04T10:15:00Z → 20.00 EUR)_
+
+#### Scenario: Múltiples devoluciones sobre el mismo pedido
+
+- **WHEN** el pedido `K-10068` (C011, 89.90 EUR) tiene dos devoluciones
+  válidas: `R-1001` (20.00 EUR, 2026-09-04) y `R-1007` (15.50 EUR, 2026-09-06)
+- **THEN** `daily_customer_metrics.csv` recoge cada devolución en la fila del
+  día correspondiente:
+  - fila `(2026-09-04, C011)` incluye 20.00 EUR de `refunded_amount`
+  - fila `(2026-09-06, C011)` incluye 15.50 EUR en `refunded_amount` de ese día
+
+---
+
+### Requirement: Registros rechazados
+
+El pipeline SHALL escribir `rejected.csv` en `--out`. Tiene al menos las
+columnas `source`, `record_id` y `reason`. Contiene una fila por cada pedido
+o devolución que no pudo usarse. Si no hay rechazos, el fichero existe con
+solo la cabecera.
+
+Causas de rechazo obligatorias:
+- Devolución cuyo `order_id` no existe en ningún día del inbox.
+- Pedido o devolución con moneda no encontrada en `fx_rates.csv`.
+- Pedido o devolución con `amount` nulo o no numérico.
+
+#### Scenario: Devolución sin pedido asociado
+
+- **WHEN** la devolución `R-1003` referencia `order_id = K-19999`, que no
+  existe en ningún `orders.csv` del inbox
+- **THEN** `rejected.csv` contiene:
+
+  ```
+  source,record_id,reason
+  refunds,R-1003,order not found: K-19999
+  ```
+
+---
+
+### Requirement: Informe de calidad
+
+El pipeline SHALL escribir `quality_report.json` en `--out` con la estructura:
+
+```json
+{"checks": [{"name": "...", "passed": true, "failed_records": 0}, ...]}
+```
+
+Los controles obligatorios son:
+
+1. **net_equals_gross_minus_refunded**: para cada fila de
+   `daily_customer_metrics`, `net_amount = gross_amount − refunded_amount`
+   (tolerancia ±0.01 EUR por redondeo).
+2. **refunded_not_exceeds_gross**: el total devuelto por cliente
+   (`SUM(refunded_amount)` sobre todos los días) no supera el total bruto
+   (`SUM(gross_amount)`).
+
+`passed` es `true` si `failed_records = 0`.
+
+#### Scenario: Informe sin incidencias
+
+- **WHEN** todos los registros procesados son válidos
+- **THEN** `quality_report.json` contiene exactamente dos checks, ambos con
+  `"passed": true` y `"failed_records": 0`
+
+---
+
+### Requirement: Idempotencia
+
+Dos ejecuciones del pipeline sobre el mismo `--inbox` MUST producir ficheros
+de salida idénticos (mismo contenido, mismo orden de filas).
+
+#### Scenario: Ejecución repetida produce el mismo resultado
+
+- **WHEN** se ejecuta el pipeline dos veces seguidas sobre `data/inbox/`
+- **THEN** los ficheros `daily_customer_metrics.csv`, `rejected.csv` y
+  `quality_report.json` son byte a byte idénticos en ambas ejecuciones
