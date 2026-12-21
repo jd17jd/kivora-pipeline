@@ -1,28 +1,73 @@
 schema: spec-driven
 
+# Context that OpenSpec injects into EVERY instruction the AI receives.
+# Think of it as onboarding a new team member: short, concrete and stable.
 context: |
   Language: es
   All artifacts must be written in es.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+  Empresa: Kivora, tienda online de moda y complementos con clientes en España
+  y en el resto de Europa, Reino Unido y Estados Unidos.
+  Equipo: equipo de datos. Partes interesadas: Dirección Comercial, Finanzas.
+  Proyecto: pipeline diario de ventas que transforma las entregas de la tienda
+  en tablas de negocio, construido paso a paso a partir de tickets.
+    data/inbox/YYYY-MM-DD/ (orders.csv, customers.csv, payments.csv; registros
+      nuevos o modificados del día, no una foto completa; marcas de tiempo en
+      UTC ISO 8601; importes con punto decimal)
+    data/reference/ (tablas fijas de referencia, p. ej. fx_rates.csv)
+    -> ingesta en SQLite sin limpiar
+    -> transformaciones en SQL
+    -> output/ (CSV exportados)
+  Tablas de salida y sus consumidores:
+    - daily_sales (output/daily_sales.csv): ventas por día y país para el cuadro
+      de mando de Dirección Comercial. Contrato en docs/data-contracts/daily_sales.md.
+    - top_customers: los diez clientes que más han comprado.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+  Reglas invariables del proyecto:
+    - data/inbox/ es lo que envía la tienda y NO se modifica nunca: los problemas
+      del origen se resuelven en el pipeline.
+    - La interfaz de ejecución no se puede cambiar:
+      uv run python -m kivora --inbox data/inbox --reference data/reference --out output
+    - Dos ejecuciones sobre los mismos datos producen el mismo output (idempotencia).
+
+  Estructura del código:
+    - Paquete kivora/ con __main__.py (entrada), ingest.py (carga a SQLite),
+      pipeline.py (orquesta carga, SQL y exportación) y check.py (comprobaciones).
+    - Transformaciones en SQL (SQLite) en sql/.
+    - Solo biblioteca estándar de Python (SQLite incluido), más tzdata (zonas
+      horarias en Windows) y pytest (tests). No añadir otras dependencias.
+
+# Per-artifact rules: appended to the instructions for each artifact type.
+rules:
+  proposal:
+    - Enumera las tablas/columnas de salida y los consumidores afectados (Dirección Comercial, Finanzas)
+    - Marca como **BREAKING** cualquier cambio en los contratos de datos (docs/data-contracts/) o en el esquema de output/
+    - Respeta las reglas invariables: inbox inmutable, interfaz de ejecución fija e idempotencia
+  specs:
+    - Los escenarios usan datos concretos (fechas, order_id, customer_id, country, importes) para poder convertirse en tests
+    - Especifica el comportamiento ante datos inválidos, ficheros ausentes, monedas sin tipo de cambio y país no informado
+    - No nombres funciones, módulos ni librerías de Python en las specs
+    - Pon a requisitos y escenarios nombres neutros que sigan siendo válidos si el comportamiento cambia
+    - Incluye solo los requisitos que pide la propuesta, uno por comportamiento solicitado y con sus detalles (columnas, tipos, formatos) dentro del mismo requisito; no añadas requisitos que no se hayan pedido
+  design:
+    - Explica cómo se garantiza la idempotencia de las ejecuciones
+    - Al tratar fechas, distingue siempre UTC de origen y día natural en Europe/Madrid
+    - Compara al menos dos alternativas en cada decisión relevante
+  tasks:
+    - Cada tarea indica cómo verificarla (test de pytest o comando uv run python tasks.py ...)
+    - Usa las carpetas de data/inbox como datos de prueba
+    - Incluye los tests en cada grupo de tareas, no en un grupo final
+
+# Guidance for the apply/archive operations (optional)
+operations:
+  apply:
+    guidance:
+      - Implementa solo lo que piden las specs; no añadas validaciones ni comportamientos que no estén especificados
+      - No modifiques nunca data/inbox/ ni la interfaz uv run python -m kivora
+      - Ejecuta uv run python tasks.py test al terminar cada grupo de tareas y no marques la tarea si falla
+      - En SQL, pasa los valores como parámetros (?) y nunca con f-strings; los nombres de tablas y columnas solo pueden salir de constantes del código
+  archive:
+    guidance:
+      - Sincroniza siempre las specs delta con las specs principales al archivar (nunca archives sin sincronizar)
+      - Antes de archivar, resume qué contratos de datos o ficheros de output cambiaron
