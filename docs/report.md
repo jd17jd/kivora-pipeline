@@ -8,7 +8,28 @@ _Pendiente de completar en fases posteriores._
 
 ## 2. Configuración del agente
 
-_Pendiente de completar en fase 3._
+La configuración está en `.claude/settings.json` y en los scripts de `.claude/hooks/`.
+
+### Tabla de protecciones
+
+| Mecanismo | Tipo | Qué cubre | Justificación |
+|-----------|------|-----------|---------------|
+| `allow: Bash(uv run python tasks.py *)` | Permiso automático | Comandos `run`, `test`, `check`, `acceptance`, `deliver` | Son las operaciones habituales del ciclo de trabajo; pedirlos cada vez ralentiza sin aportar seguridad. |
+| `allow: Bash(uv run python -m kivora *)` | Permiso automático | Ejecución directa del módulo | Mismo motivo; el agente lo usa para verificar la salida. |
+| `allow: Bash(git status/diff/log)` | Permiso automático | Lectura del estado del repo | Solo lectura; no tiene consecuencias irreversibles. |
+| `allow: Read(*)` | Permiso automático | Lectura de cualquier archivo | El agente necesita leer código, datos y contratos para razonar. |
+| `ask: Bash(git commit *)` | Confirmación manual | Creación de commits | Un commit mal etiquetado o prematuro es difícil de deshacer limpiamente; requiere juicio humano. |
+| `ask: Bash(git push *)` | Confirmación manual | Subida al remoto | Acción visible para otros y difícil de revertir; siempre requiere aprobación explícita. |
+| `deny: pip install / uv add / uv pip install` | Denegación permanente | Instalación de dependencias | El enunciado restringe las dependencias a stdlib + `tzdata` + `pytest`. Cualquier instalación sería una infracción. |
+| `deny: Write(data/inbox/*), Write(deliveries/*)` | Denegación permanente (capa permisos) | Escritura directa por herramienta `Write` | Primera línea de defensa contra modificaciones accidentales de los datos de entrada. |
+| `PreToolUse` hook `guard_protected_dirs.py` | Bloqueo duro (hook) | Escritura sobre `data/inbox/` y `deliveries/` vía `Edit`, `Write`, `NotebookEdit` y `Bash` | El `deny` por glob no cubre comandos Bash con redirección. El hook inspecciona el tool call en stdin y sale con código 2, impidiendo la acción antes de que se ejecute. Cubre el caso que el permiso no puede. |
+| `Stop` hook `stop_quality_gate.py` | Señal de calidad | Suite de tests y oráculo de aceptación al cerrar sesión | Garantiza que el agente no deja el trabajo en rojo al finalizar. Ejecuta `tasks.py test` y `tasks.py acceptance`; si `acceptance` aún no existe (fase 4 pendiente), degrada con aviso en lugar de romper el gate. |
+
+### Decisiones de diseño
+
+- **Dos capas para `data/inbox/`**: el `deny` en permisos bloquea la herramienta `Write` por glob; el hook `PreToolUse` cubre además `Edit` y comandos Bash con redirección. La redundancia es intencionada: una capa puede esquivarse, las dos juntas no.
+- **Hook escrito en Python stdlib**: coherente con la restricción del proyecto (sin dependencias externas).
+- **Degradación del `Stop` hook**: el oráculo `acceptance` solo existe desde la fase 4. El hook detecta el exit 2 de argparse ("invalid choice") y avisa sin bloquear, para no romper el flujo de trabajo en fases anteriores.
 
 ---
 
