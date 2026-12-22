@@ -2,7 +2,53 @@
 
 ## 1. Decisiones con el agente
 
-_Pendiente de completar en fases posteriores._
+### Fase 4 — Preparación de la implementación (add-customer-metrics)
+
+#### Tarea `acceptance` en `tasks.py`
+
+Se implementó la tarea `uv run python tasks.py acceptance` que ejecuta el
+pipeline sobre `data/inbox/` real y verifica seis escenarios concretos de
+la spec: fila de C011 en 2026-09-04, R-1003 en `rejected.csv`, dos checks
+en `quality_report.json` con `passed=true`, R-1006 deduplicado, fila de
+C011 en 2026-09-06, e idempotencia byte a byte entre dos ejecuciones
+consecutivas. Sale con código 0 solo si todos pasan.
+
+#### Ampliación del plan de tests en `tasks.md`
+
+Se añadieron diez nuevas tareas de test a `openspec/changes/add-customer-metrics/tasks.md`,
+distribuidas en las secciones correctas:
+
+| Tarea | Decisión | Test name | Fallo discriminante |
+|-------|----------|-----------|---------------------|
+| 3.2 | D1 — fecha del evento | `test_refund_date_attribution` | agrupa refunds por `created_at` del pedido |
+| 3.3 | D1 + join sin multiplicación | `test_multiple_refunds_same_order` | join multiplica filas de pedido |
+| 3.4 | D2 — dedup cross-day | `test_cross_day_dedup` | K-10060 contado dos veces |
+| 3.5 | A7 — solo confirmed | `test_cancelled_order_excluded` | K-10149 cancelled entra en métricas |
+| 3.6 | D5 — moneda de refund | `test_refund_currency_conversion` | usa importe crudo sin convertir |
+| 3.7 | A4/D4 — UNKNOWN | `test_unknown_country` | fila omitida o `country=NULL` |
+| 3.8 | D7 — `last_purchase_date` global | `test_last_purchase_date_global` | MAX solo del día → NULL en fila sin pedidos |
+| 3.9 | D8 — redondeo coherente | `test_rounding_consistency` | `net ≠ gross − refunded` en aritmética decimal |
+| 4.3 | Formato CSV | `test_output_format` | coma decimal o fecha sin cero de relleno |
+| 4.4 | `rejected.csv` cabecera sola | `test_rejected_header_only` | fichero no existe o contiene datos con inbox limpio |
+| 6.2 | Idempotencia (pytest) | `test_pipeline_idempotent` | segunda ejecución duplica filas |
+
+#### Decisión D7 — `last_purchase_date` semántica global
+
+`last_purchase_date` es el `MAX(DATE(created_at))` de los pedidos confirmados
+del cliente con fecha ≤ `metric_date`, no solo los del propio día. Esto
+garantiza que filas generadas únicamente por devoluciones también muestren
+la última compra conocida. La alternativa (MAX solo del día) fue rechazada
+porque devuelve NULL en filas sin pedidos, lo que sería confuso para Finanzas.
+Documentado en `design.md` como D7 y en la spec como Requirement independiente
+con Scenario concreto.
+
+#### Decisión D8 — política de redondeo
+
+Los importes se redondean a 2 decimales al convertir a EUR (`ROUND(x, 2)`),
+antes de agregar. Esto evita acumulación de errores de punto flotante que
+harían fallar el control de calidad `net = gross − refunded`. La alternativa
+(redondear solo al exportar) fue rechazada. Documentado en `design.md` como
+D8 y en la tabla de ambigüedades como A9.
 
 ---
 

@@ -153,6 +153,49 @@ y la exportación (SELECT → CSV / JSON).
 **Motivo:** sigue el patrón establecido en el proyecto. Mantener la lógica
 en SQL facilita el razonamiento sobre los datos y la depuración.
 
+### D7: Semántica de `last_purchase_date`
+
+**Decisión:** `last_purchase_date` es la fecha del pedido confirmado más
+reciente del cliente cuya `DATE(created_at)` sea ≤ `metric_date` dentro del
+periodo procesado. Si no hay ninguno, el valor es `NULL`.
+
+**Alternativa considerada:** `MAX(DATE(created_at))` solo entre los pedidos
+agrupados en esa fila (es decir, los del propio `metric_date`).
+
+**Motivo:** Finanzas quiere saber cuándo compró por última vez ese cliente
+al ver una fila, independientemente de si esa fila tiene compras o solo
+devoluciones. La alternativa haría que las filas de solo-devolución devuelvan
+siempre `NULL`, lo que sería confuso y poco útil.
+
+**Efecto en SQL:** la columna se calcula con una subconsulta o window function
+sobre todos los pedidos del cliente anteriores o iguales a `metric_date`, no
+solo sobre los del día:
+
+```sql
+MAX(DATE(o.created_at)) FILTER (WHERE DATE(o.created_at) <= m.metric_date)
+```
+
+### D8: Política de redondeo de importes
+
+**Decisión:** todos los importes en `daily_customer_metrics.csv` se
+almacenan con exactamente 2 decimales usando `ROUND(x, 2)` en SQLite.
+El redondeo se aplica al resultado de la conversión a EUR antes de
+agregarlo, de modo que `net_amount = gross_amount − refunded_amount`
+es exacto en la aritmética de 2 decimales del CSV (sin acumular errores
+de punto flotante en la suma).
+
+**Alternativa considerada:** redondear solo al exportar (guardar los
+cálculos internos con precisión completa y redondear la fila final).
+
+**Motivo:** redondear antes de agregar garantiza que el control de calidad
+`net_equals_gross_minus_refunded` (tolerancia ±0.01) pase de forma fiable
+con cualquier número de filas. Redondear solo al exportar puede acumular
+errores de punto flotante que hagan fallar el control.
+
+**Ejemplo:** R-1017 (GBP, 33.62) → `ROUND(33.62 × 1.17, 2) = 39.34 EUR`.
+C021 compró K-10060 (GBP 67.25) → `ROUND(67.25 × 1.17, 2) = 78.68 EUR`.
+En la fila `(2026-09-04, C021)`: `net_amount = 78.68 − 39.34 = 39.34 EUR`.
+
 ## Aclaraciones sobre ambigüedades del ticket
 
 | # | Ambigüedad | Opciones | Decisión | Motivo |
@@ -164,6 +207,8 @@ en SQL facilita el razonamiento sobre los datos y la depuración.
 | A5 | ¿Moneda de conversión de la devolución: la del pedido o la de la devolución? | (a) moneda de la devolución; (b) moneda del pedido | (a) moneda de la devolución — ver D5 | El ticket indica `currency` en `refunds.json` |
 | A6 | ¿Qué columnas adicionales puede tener `rejected.csv`? | Mínimo `source`, `record_id`, `reason` | Añadir `day` para facilitar diagnóstico | El ticket pide "como mínimo"; añadir ayuda a Finanzas |
 | A7 | ¿Pedidos con `status ≠ confirmed` se incluyen o ignoran? | (a) solo confirmed; (b) todos | (a) solo confirmed — igual que `daily_sales` | Consistencia con el pipeline existente |
+| A8 | ¿`last_purchase_date` = MAX del día o MAX acumulado ≤ `metric_date`? | (a) MAX acumulado ≤ `metric_date`; (b) MAX del propio día | (a) MAX acumulado — ver D7 | Filas de solo-devolución deben mostrar la última compra conocida |
+| A9 | ¿Cuándo redondear los importes EUR? | (a) al convertir, antes de agregar; (b) solo al exportar | (a) al convertir — ver D8 | Evita acumulación de errores de punto flotante en el control `net = gross − refunded` |
 
 ## Risks / Trade-offs
 

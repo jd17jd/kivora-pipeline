@@ -97,6 +97,25 @@ Ese día hizo 1 pedido de 49.04 EUR, le devolvieron 20.00 EUR, neto = 29.04 EUR.
 
 ---
 
+### Requirement: Métricas diarias por cliente — `last_purchase_date`
+
+`last_purchase_date` SHALL ser el `MAX(DATE(created_at))` de los pedidos
+confirmados del cliente cuya fecha sea ≤ `metric_date` en el periodo
+procesado. Si no existe ningún pedido confirmado hasta esa fecha, el valor
+es `NULL`. Esto garantiza que filas con `orders_count = 0` (generadas solo
+por devoluciones) también reflejen la última compra conocida del cliente.
+
+#### Scenario: `last_purchase_date` en fila de solo-devolución
+
+- **WHEN** C011 no tiene ningún pedido confirmado el 2026-09-06, pero tiene
+  la devolución `R-1007` (`refunded_at = 2026-09-06`) y su último pedido
+  confirmado con fecha ≤ 2026-09-06 es `K-10077` (`created_at = 2026-09-04`)
+- **THEN** la fila `(2026-09-06, C011)` tiene `orders_count = 0`,
+  `gross_amount = 0.00`, `refunded_amount = 15.50`, y
+  `last_purchase_date = 2026-09-04`
+
+---
+
 ### Requirement: Métricas diarias por cliente — atribución de fechas
 
 `orders_count` y `gross_amount` se agrupan por la fecha de creación del

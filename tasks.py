@@ -5,10 +5,14 @@
 """
 
 import argparse
+import csv
+import filecmp
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -94,6 +98,124 @@ def deliver(args):
     return 0
 
 
+def acceptance(_):
+    """Run the pipeline on data/inbox/ and verify spec scenarios. Exit 0 only if all pass."""
+    inbox = ROOT / "data" / "inbox"
+    reference = ROOT / "data" / "reference"
+    failures = []
+
+    def fail(scenario, msg):
+        failures.append(f"  FAIL [{scenario}]: {msg}")
+
+    def read_csv(path):
+        with open(path, encoding="utf-8", newline="") as fh:
+            return list(csv.DictReader(fh))
+
+    # --- Run pipeline into a temp dir ---
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        rc = subprocess.call(
+            [PYTHON, "-m", "kivora", "--inbox", str(inbox), "--reference", str(reference), "--out", str(out)],
+            cwd=ROOT, env=env,
+        )
+        if rc != 0:
+            print("FAIL: pipeline exited with code", rc)
+            return 1
+
+        # Scenario: required files exist
+        for fname in ("daily_customer_metrics.csv", "rejected.csv", "quality_report.json"):
+            if not (out / fname).exists():
+                fail("output files", f"{fname} not found in output")
+
+        if failures:
+            for f in failures:
+                print(f)
+            return 1
+
+        metrics = read_csv(out / "daily_customer_metrics.csv")
+        rejected = read_csv(out / "rejected.csv")
+
+        # Scenario: fila de métricas para C011 el 2026-09-04
+        c011_04 = [r for r in metrics if r["metric_date"] == "2026-09-04" and r["customer_id"] == "C011"]
+        if not c011_04:
+            fail("C011 2026-09-04", "row not found in daily_customer_metrics.csv")
+        else:
+            r = c011_04[0]
+            checks = {
+                "country": ("ES", r.get("country")),
+                "orders_count": ("1", r.get("orders_count")),
+                "gross_amount": ("49.04", r.get("gross_amount")),
+                "refunded_amount": ("20.00", r.get("refunded_amount")),
+                "net_amount": ("29.04", r.get("net_amount")),
+                "refunds_count": ("1", r.get("refunds_count")),
+            }
+            for col, (expected, actual) in checks.items():
+                if actual != expected:
+                    fail("C011 2026-09-04", f"{col}: expected {expected!r}, got {actual!r}")
+
+        # Scenario: múltiples devoluciones sobre el mismo pedido (K-10068)
+        c011_06 = [r for r in metrics if r["metric_date"] == "2026-09-06" and r["customer_id"] == "C011"]
+        if not c011_06:
+            fail("C011 2026-09-06", "row not found in daily_customer_metrics.csv")
+        else:
+            actual = c011_06[0].get("refunded_amount", "")
+            if float(actual) < 15.50 - 0.01:
+                fail("C011 2026-09-06", f"refunded_amount: expected >=15.50, got {actual!r}")
+
+        # Scenario: R-1003 rechazada (order not found: K-19999)
+        r1003 = [r for r in rejected if r.get("record_id") == "R-1003"]
+        if not r1003:
+            fail("R-1003 rejected", "R-1003 not found in rejected.csv")
+        else:
+            reason = r1003[0].get("reason", "")
+            if "K-19999" not in reason:
+                fail("R-1003 rejected", f"reason should reference K-19999, got {reason!r}")
+
+        # Scenario: R-1006 deduplicado — solo un cómputo para C028 el 2026-09-05
+        c028_05 = [r for r in metrics if r["metric_date"] == "2026-09-05" and r["customer_id"] == "C028"]
+        if c028_05:
+            actual = c028_05[0].get("refunded_amount", "")
+            try:
+                if abs(float(actual) - 12.00) > 0.01:
+                    fail("R-1006 dedup", f"refunded_amount for C028 2026-09-05: expected 12.00, got {actual!r}")
+            except ValueError:
+                fail("R-1006 dedup", f"refunded_amount not numeric: {actual!r}")
+
+        # Scenario: quality_report.json — dos checks, ambos passed
+        with open(out / "quality_report.json", encoding="utf-8") as fh:
+            report = json.load(fh)
+        checks_list = report.get("checks", [])
+        if len(checks_list) != 2:
+            fail("quality_report", f"expected 2 checks, got {len(checks_list)}")
+        for chk in checks_list:
+            if not chk.get("passed"):
+                fail("quality_report", f"check {chk.get('name')!r} not passed: {chk}")
+            if chk.get("failed_records", 0) != 0:
+                fail("quality_report", f"check {chk.get('name')!r} has failed_records={chk['failed_records']}")
+
+        # Scenario: idempotencia — segunda ejecución produce bytes idénticos
+        with tempfile.TemporaryDirectory() as tmp2:
+            out2 = Path(tmp2)
+            subprocess.call(
+                [PYTHON, "-m", "kivora", "--inbox", str(inbox), "--reference", str(reference), "--out", str(out2)],
+                cwd=ROOT, env=env,
+            )
+            for fname in ("daily_customer_metrics.csv", "rejected.csv", "quality_report.json"):
+                f1, f2 = out / fname, out2 / fname
+                if f1.exists() and f2.exists() and not filecmp.cmp(f1, f2, shallow=False):
+                    fail("idempotencia", f"{fname} differs between run 1 and run 2")
+
+    if failures:
+        print(f"acceptance: {len(failures)} scenario(s) FAILED")
+        for f in failures:
+            print(f)
+        return 1
+
+    print(f"acceptance: all scenarios passed")
+    return 0
+
+
 TASKS = {
     "setup": setup,
     "run": run,
@@ -101,6 +223,7 @@ TASKS = {
     "check": check,
     "reset": reset,
     "deliver": deliver,
+    "acceptance": acceptance,
 }
 
 

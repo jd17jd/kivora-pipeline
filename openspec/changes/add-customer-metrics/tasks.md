@@ -30,13 +30,13 @@
   con `amount` nulo o no numérico.
   Verificación: `uv run python tasks.py test -k test_staging_rejected` verde.
 
-- [ ] 2.3 Añadir a `sql/staging_refunds.sql` (o script separado): las
-  devoluciones cuyo `order_id` no existe en `stg_orders` van a `stg_rejected`
+- [ ] 2.3 Añadir a `sql/staging_refunds.sql`: las devoluciones cuyo `order_id`
+  no existe en `stg_orders` van a `stg_rejected`
   con `reason='order not found: <id>'`.
   Verificación: con inbox completo, `stg_rejected` contiene exactamente una fila
   para `R-1003` con `reason='order not found: K-19999'`.
 
-- [ ] 2.4 Tests: rechazo por `order_id` inexistente, rechazo por moneda
+- [ ] 2.4 Test: rechazo por `order_id` inexistente, rechazo por moneda
   desconocida, rechazo por `amount` nulo.
   Verificación: `uv run python tasks.py test -k test_rejected` pasa con 3 casos.
 
@@ -50,15 +50,105 @@
   Incluye `country` desde `customers` (`UNKNOWN` si no existe).
   Verificación: `uv run python tasks.py test -k test_daily_customer_metrics` verde.
 
-- [ ] 3.2 Tests:
-  - Fila correcta para C011 en 2026-09-04: `orders_count=1`, `gross_amount=49.04`,
-    `refunded_amount=20.00`, `net_amount=29.04`, `refunds_count=1`.
-  - Múltiples devoluciones sobre K-10068 se distribuyen en sus días (ver spec,
-    scenario "Múltiples devoluciones sobre el mismo pedido").
-  - `net_amount` negativo cuando devoluciones superan compras ese día.
-  - `country=UNKNOWN` para cliente sin registro.
-  - Sin duplicados de `(metric_date, customer_id)` tras el join.
-  Verificación: `uv run python tasks.py test -k test_customer_metrics_cases` verde.
+- [ ] 3.2 Test (Atribución por fecha del evento): la devolución R-1001 corresponde
+  al pedido K-10068 (`created_at 2026-09-03`) pero se realizó el
+  `2026-09-04T10:15:00Z`. El `refunded_amount` debe aparecer
+  en la fila `(2026-09-04, C011)`, **no** en `(2026-09-03, C011)`.
+  Datos reales: `data/inbox/2026-09-04/refunds.json` y
+  `data/inbox/2026-09-03/orders.csv`.
+  El test falla si la implementación agrupa refunds por `created_at` del pedido
+  en lugar de por `refunded_at` de la devolución.
+  Verificación: `uv run python tasks.py test -k test_refund_date_attribution` verde.
+
+- [ ] 3.3 Test (varias devoluciones sobre el mismo pedido + no multiplicación por
+  join): K-10068 (C011, 89.90 EUR, `2026-09-03`) tiene dos devoluciones válidas:
+  R-1001 (20.00 EUR, `2026-09-04`) y R-1007 (15.50 EUR, `2026-09-06`).
+  - `(2026-09-03, C011)`: `orders_count=1`, `gross_amount=89.90`,
+    `refunded_amount=0.00`, `refunds_count=0` (el pedido no tiene refunds ese día).
+  - `(2026-09-04, C011)`: `refunded_amount=20.00`, `refunds_count=1`.
+  - `(2026-09-06, C011)`: `refunded_amount` incluye 15.50 EUR de R-1007.
+  El test falla si el join entre orders y refunds multiplica filas haciendo que
+  `orders_count > 1` o `gross_amount > 89.90` en la fila del 2026-09-03.
+  Datos reales: `data/inbox/2026-09-03/orders.csv`,
+  `data/inbox/2026-09-04/refunds.json`, `data/inbox/2026-09-06/refunds.json`.
+  Verificación: `uv run python tasks.py test -k test_multi_refunds_no_join_multiplication` verde.
+
+- [ ] 3.4 Test (deduplicación de pedidos entre carpetas de día distintas):
+  K-10059 aparece en `2026-09-01/orders.csv` dos veces (duplicado exacto dentro
+  del mismo día). K-10060 aparece en `2026-09-02/orders.csv` y en
+  `2026-09-03/orders.csv` (mismo `order_id`, mismos datos, duplicado cross-day).
+  - Para K-10059 (`C009`, 45.90 EUR): `orders_count=1`, `gross_amount=45.90` en
+    la fila `(2026-09-01, C009)`.
+  - Para K-10060 (`C021`, 67.25 GBP → 78.68 EUR): `orders_count=1`,
+    `gross_amount=78.68` en la fila `(2026-09-02, C021)` (fecha del `created_at`).
+  El test falla si el pipeline cuenta K-10060 dos veces (`gross_amount=157.36`).
+  Datos reales: `data/inbox/2026-09-01/orders.csv`,
+  `data/inbox/2026-09-02/orders.csv`, `data/inbox/2026-09-03/orders.csv`.
+  Verificación: `uv run python tasks.py test -k test_cross_day_order_dedup` verde.
+
+- [ ] 3.5 Test (solo `status=confirmed`): K-10149 (`C014`, 75.00 EUR,
+  `created_at 2026-09-04`) tiene `status=cancelled` en
+  `data/inbox/2026-09-05/orders.csv`. Ese pedido NO debe contribuir a
+  `orders_count` ni a `gross_amount`. Si la fila `(2026-09-04, C014)` existe,
+  sus valores reflejan únicamente pedidos confirmados.
+  El test falla si la implementación no filtra por `status`.
+  Datos reales: `data/inbox/2026-09-05/orders.csv`.
+  Verificación: `uv run python tasks.py test -k test_cancelled_order_excluded` verde.
+
+  - [ ] 3.6 Test (Conversión de moneda en refunds, datos reales): R-1017
+    (`order_id=K-10060`, `2026-09-04T13:20:00Z`) tiene `amount=33.62` y
+    `currency=GBP` (rate 1.17 → 39.34 EUR). R-1004 (`order_id=K-10148`,
+    `2026-09-05T09:30:00Z`) tiene `amount=60.00` y `currency=USD` (rate 0.92 →
+    55.20 EUR). Ambos deben aparecer convertidos en `daily_customer_metrics` en
+    sus respectivas filas de día y cliente.
+    El test falla si se usa el `amount` crudo sin conversión.
+    Datos reales: `data/inbox/2026-09-04/refunds.json`,
+    `data/inbox/2026-09-05/refunds.json`, `data/reference/fx_rates.csv`.
+    Verificación: `uv run python tasks.py test -k test_refund_currency_conversion` verde.
+
+- [ ] 3.7 Test (`country=UNKNOWN` para cliente sin registro en `customers.csv`):
+  fixture mínimo: un pedido confirmado de un `customer_id` que no existe en ningún
+  `customers.csv` del inbox. La fila resultante debe  tener `country=UNKNOWN`.
+  **Fixture:** no hay caso real en `data/inbox/`; el test construye un inbox
+  temporal con `write_day` (helper existente en `tests/test_pipeline.py`).
+  El test falla si la implementación omite la fila o la deja con `country=NULL`.
+  Verificación: `uv run python tasks.py test -k test_unknown_country` verde.
+
+- [ ] 3.8 Test (`last_purchase_date` global, no del día): fixture mínimo con
+  un cliente que tiene un pedido el día A y una devolución el día B > A sin
+  pedidos en B. La fila `(B, cliente)` debe tener `last_purchase_date = A`.
+  **Fixture:** el test construye un inbox temporal con `write_day` (no se usa
+  el inbox real porque todos los candidatos tienen también pedidos ese día).
+  El test falla si la implementación usa `MAX(DATE(created_at))` solo sobre los
+  pedidos del día B → la fila devuelve `last_purchase_date = NULL`.
+  Verificación: `uv run python tasks.py test -k test_last_purchase_date_global` verde.
+
+- [ ] 3.9 Test (redondeo a 2 decimales, coherencia `net = gross − refunded`):
+  usa datos reales: K-10060 (C021, GBP 67.25 × 1.17 → 78.68 EUR) y la
+  devolución R-1017 (GBP 33.62 × 1.17 → 39.34 EUR). En la fila `(2026-09-04, C021)`
+  del CSV: `gross_amount = 78.68`, `refunded_amount = 39.34`, `net_amount = 39.34`,
+  y `gross_amount − refunded_amount = net_amount` exacto (sin desviación por p. flotante).
+  Datos reales: `data/inbox/2026-09-02/orders.csv`,
+  `data/inbox/2026-09-04/refunds.json`, `data/reference/fx_rates.csv`.
+  El test falla si los importes tienen más de 2 decimales o si
+  `net_amount ≠ gross_amount − refunded_amount` (en aritmética decimal de 2dp).
+  Verificación: `uv run python tasks.py test -k test_rounding_consistency` verde.
+
+- [ ] 3.10 Test (`net_amount` negativo aceptado): comportamiento
+  documentado: cuando un cliente tiene una devolución un día en que no compró
+  nada, la fila tiene `orders_count=0`, `gross_amount=0.00` y
+  `net_amount = -refunded_amount` (negativo). Esto NO es un error.
+  **Datos reales:** R-1027 (C030, 72.62 EUR, `refunded_at=2026-09-06`);
+  C030 no tiene ningún pedido confirmado el 2026-09-06 (sus pedidos caen en
+  los días 01, 04 y 05). El pedido asociado K-10083 es del 2026-09-04.
+  La fila esperada en `daily_customer_metrics.csv`:
+  `metric_date=2026-09-06, customer_id=C030, orders_count=0,
+  gross_amount=0.00, refunded_amount=72.62, net_amount=-72.62, refunds_count=1`.
+  Datos reales: `data/inbox/2026-09-06/refunds.json`,
+  `data/inbox/2026-09-04/orders.csv`.
+  El test falla si la implementación omite la fila, pone `net_amount=0`, o
+  recorta `net_amount` a un mínimo de 0 (clamp).
+  Verificación: `uv run python tasks.py test -k test_negative_net_amount` verde.
 
 ## 4. Exportación de los tres ficheros nuevos
 
@@ -76,13 +166,32 @@
   Verificación: `rejected.csv` existe siempre tras la ejecución; con inbox
   completo contiene al menos la fila de `R-1003`.
 
+- [ ] 4.3 Test (formato de salida, fechas e importes): con inbox completo,
+  verifica que `daily_customer_metrics.csv` cumple:
+  (a) `metric_date` y `last_purchase_date` siguen exactamente el patrón
+  `YYYY-MM-DD` (p.ej. `2026-09-04`, no `2026-9-4` ni timestamp);
+  (b) `gross_amount`, `refunded_amount` y `net_amount` usan punto decimal y
+  exactamente 2 decimales (p.ej. `49.04`, no `49,04` ni `49.040`).
+  Datos reales: fila `(2026-09-04, C011)` con `gross_amount=49.04` como ancla.
+  El test falla si la exportación a CSV usa coma decimal, trunca decimales o
+  deja fechas sin cero de relleno.
+  Verificación: `uv run python tasks.py test -k test_output_format` verde.
+
+- [ ] 4.4 Test (`rejected.csv` con solo cabecera cuando no hay rechazos): fixture
+  mínimo con un inbox sin ningún pedido ni devolución rechazable (todos con
+  monedas conocidas, `amount` numérico, y todos los `order_id` de devoluciones
+  existen). El fichero `rejected.csv` debe existir y contener exactamente una
+  línea: la cabecera `source,record_id,reason`.
+  El test falla si el fichero no existe o contiene filas de datos.
+  Verificación: `uv run python tasks.py test -k test_rejected_header_only` verde.
+
 ## 5. Informe de calidad
 
 - [ ] 5.1 Crear `sql/quality_report.sql` (o lógica Python): calcula los dos
   controles obligatorios:
-  1. `net_equals_gross_minus_refunded` — para cada fila de
+  1. `net_equals_gross_minus_refunded`: para cada fila de
      `daily_customer_metrics`, `|net - (gross - refunded)| ≤ 0.01`.
-  2. `refunded_not_exceeds_gross` — `SUM(refunded_amount) ≤ SUM(gross_amount)`
+  2. `refunded_not_exceeds_gross`: `SUM(refunded_amount) ≤ SUM(gross_amount)`
      por `customer_id` sobre todos los días.
   Escribe `quality_report.json` con la estructura especificada.
   Verificación: `uv run python tasks.py test -k test_quality_report` verde;
@@ -94,14 +203,25 @@
 
 ## 6. Tests de integración y oráculo
 
-- [ ] 6.1 Añadir tarea `acceptance` en `tasks.py` que ejecute el pipeline sobre
+- [x] 6.1 Añadir tarea `acceptance` en `tasks.py` que ejecute el pipeline sobre
   `data/inbox/` y compruebe los escenarios concretos de la spec:
   fila de C011 en 2026-09-04, R-1003 en `rejected.csv`, dos checks en
-  `quality_report.json` con `passed=true`.
+  `quality_report.json` con `passed=true`, R-1006 deduplicado, idempotencia.
   Sale con código 0 solo si todos los escenarios pasan.
   Verificación: `uv run python tasks.py acceptance` → código 0.
 
-- [ ] 6.2 Ejecutar suite completa de tests y oráculo.
+- [ ] 6.2 Test (idempotencia, pytest): fixture con inbox mínimo que incluya al
+  menos un pedido y una devolución válidos. Ejecuta el pipeline dos veces sobre
+  el mismo inbox en el mismo `tmp_path`. Compara los tres ficheros de salida
+  (`daily_customer_metrics.csv`, `rejected.csv`, `quality_report.json`) byte a
+  byte entre la primera y la segunda ejecución.
+  El test falla si la segunda ejecución añade filas extra (p.ej. por no vaciar
+  tablas temporales) o modifica contenido existente.
+  Nota: la tarea 6.1 (`acceptance`) ya verifica idempotencia sobre el inbox real;
+  este test lo cubre en pytest para detectar regresiones en CI.
+  Verificación: `uv run python tasks.py test -k test_pipeline_idempotent` verde.
+
+- [ ] 6.3 Ejecutar suite completa de tests y oráculo.
   Verificación: `uv run python tasks.py test` verde y
   `uv run python tasks.py acceptance` → código 0.
 
