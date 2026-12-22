@@ -76,11 +76,24 @@ El pipeline SHALL producir `daily_customer_metrics.csv` con una fila por
 
 #### Scenario: Fila de métricas para C011 el 2026-09-04
 
+`daily_customer_metrics.csv` es una fila por cliente + día que responde:
+¿cuánto compró y devolvió este cliente este día?
+
 - **WHEN** C011 (Pablo Vidal, ES) tiene el pedido `K-10077` (49.04 EUR,
   `created_at = 2026-09-04`) y la devolución `R-1001` (20.00 EUR,
-  `refunded_at = 2026-09-04T10:15:00Z`)
+  `refunded_at = 2026-09-04T10:15:00Z`, correspondiente al pedido `K-10068`
+  del 2026-09-03)
 - **THEN** `daily_customer_metrics.csv` contiene la fila:
-  `2026-09-04, C011, ES, 1, 49.04, 20.00, 29.04, 1, 2026-09-04`
+
+```
+┌─────────────┬─────────────┬──────────────┬──────────────┬─────────────────┬────────────┬───────────────┐
+│ metric_date │ customer_id │ orders_count │ gross_amount │ refunded_amount │ net_amount │ refunds_count │
+├─────────────┼─────────────┼──────────────┼──────────────┼─────────────────┼────────────┼───────────────┤
+│ 2026-09-04  │ C011        │ 1            │ 49.04        │ 20.00           │ 29.04      │ 1             │
+└─────────────┴─────────────┴──────────────┴──────────────┴─────────────────┴────────────┴───────────────┘
+```
+
+Ese día hizo 1 pedido de 49.04 EUR, le devolvieron 20.00 EUR, neto = 29.04 EUR.
 
 ---
 

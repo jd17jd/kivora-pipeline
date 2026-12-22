@@ -37,6 +37,16 @@ contabilidad registran asientos. El inconveniente (un cliente puede tener
 `refunded_amount > 0` en un día con `orders_count = 0`) se documenta en la
 spec y es asumible.
 
+**Ejemplo — C011 (Pablo Vidal, ES):** R-1001 devuelve K-10068 (pedido del
+día 03), pero ocurrió el 2026-09-04. Con D1, los 20.00 EUR van al día 04:
+
+| metric_date | customer_id | country | orders_count | gross_amount | refunded_amount | net_amount | refunds_count | last_purchase_date |
+|---|---|---|---|---|---|---|---|---|
+| 2026-09-03 | C011 | ES | 2 | 256.61 | 0.00 | 256.61 | 0 | 2026-09-03 |
+| 2026-09-04 | C011 | ES | 1 | 49.04 | 20.00 | 29.04 | 1 | 2026-09-04 |
+
+Con la alternativa rechazada, los 20.00 EUR habrían ido al día 03.
+
 ---
 
 ### D2: Deduplicación de devoluciones por `refund_id`
@@ -50,6 +60,21 @@ las siguientes silenciosamente.
 **Motivo:** `R-1006` aparece en ambos días con datos idénticos; es un reenvío
 del sistema de la tienda, no un error de negocio. Registrarlo como rechazo
 generaría falso ruido en los informes de Finanzas.
+
+**Ejemplo — R-1006 (C028, K-10157, 12.00 EUR, `refunded_at = 2026-09-05`):**
+aparece en `2026-09-05/refunds.json` y en `2026-09-06/refunds.json`.
+
+Sin D2 (sin deduplicar):
+
+| metric_date | customer_id | refunded_amount | refunds_count |
+|---|---|---|---|
+| 2026-09-05 | C028 | 24.00 | 2 |
+
+Con D2 (se usa solo la primera ocurrencia, día 05):
+
+| metric_date | customer_id | refunded_amount | refunds_count |
+|---|---|---|---|
+| 2026-09-05 | C028 | 12.00 | 1 |
 
 ---
 
@@ -66,6 +91,17 @@ si se conoce el `customer_id` por otra vía.
 invalida el control de calidad `refunded_not_exceeds_gross`. Es más seguro
 rechazarlas y que Finanzas las revise manualmente.
 
+**Ejemplo — R-1003 (25.00 EUR, `order_id = K-19999`):** no hay ningún pedido
+K-19999 en el inbox. Con D3:
+
+`rejected.csv`:
+
+| source | record_id | reason |
+|---|---|---|
+| refunds | R-1003 | order not found: K-19999 |
+
+`daily_customer_metrics.csv`: ninguna fila contiene los 25.00 EUR de R-1003.
+
 ---
 
 ### D4: `country = UNKNOWN` para clientes sin registro
@@ -78,6 +114,16 @@ ningún `customers.csv`, se usa `country = UNKNOWN` y se incluye la fila.
 **Motivo:** el pedido existe y el importe es válido; perder la fila sería
 peor que informar `UNKNOWN`. Finanzas puede filtrar o corregir.
 
+**Ejemplo ilustrativo** (no hay caso real en los datos actuales): si un
+pedido tiene `customer_id = C999` y C999 no aparece en ningún
+`customers.csv`, la fila se incluye con `country = UNKNOWN`:
+
+| metric_date | customer_id | country | orders_count | gross_amount | … |
+|---|---|---|---|---|---|
+| 2026-09-04 | C999 | UNKNOWN | 1 | 85.00 | … |
+
+En lugar de rechazar el pedido y perder el importe.
+
 ---
 
 ### D5: Moneda de la devolución vs. moneda del pedido
@@ -87,7 +133,14 @@ campo `currency` de la propia devolución (no la del pedido).
 
 **Motivo:** el ticket especifica que `refunds.json` incluye `currency`. El
 campo existe y contiene la moneda real del reembolso, que puede diferir de
-la del pedido (el ejemplo `R-1016` → K-10017 EUR, pero devolución en GBP).
+la del pedido. No hay ningún caso real en los datos actuales (días 1–7), pero el campo `currency` en `refunds.json` es independiente del pedido por diseño del origen.
+
+**Ejemplo hipotético** (no existe en los datos actuales): pedido K-XXXX en
+EUR (100.00 EUR), devolución con `currency: GBP`, `amount: 20.00`:
+
+- Con D5 (moneda del refund): `20.00 GBP × 1.17 = 23.40 EUR`
+- Con alternativa B (moneda del pedido): `20.00 EUR × 1.00 = 20.00 EUR`
+- El pipeline usa D5 → `refunded_amount = 23.40 EUR`
 
 ---
 
