@@ -27,30 +27,55 @@ realizada por un revisor independiente de la sesión que escribió el código.
 
 ## Resumen
 
-La rama de refunds y `daily_customer_metrics` está sólida y bien cubierta por
-tests. El problema está en las dos salidas contractuales principales:
-`daily_sales` y `top_customers` no cumplen el contrato (sin conversión a EUR,
-fecha en UTC en lugar de `Europe/Madrid`, país faltante descartado en vez de
-`UNKNOWN` y pedidos rechazados que siguen sumando), y el test que debería
-protegerlo valida el comportamiento incorrecto.
+### Dónde estaba el problema
 
-Se aceptan y **aplican** los hallazgos 1–7 (más el 10, detectado al implementar):
+El fallo grave estaba en las dos salidas contractuales que venían del esqueleto
+inicial y nunca se habían vuelto a tocar: `daily_sales` y `top_customers` no
+cumplían el contrato (sin conversión a EUR, fecha en UTC en lugar de
+`Europe/Madrid`, país faltante descartado en vez de `UNKNOWN`, pedidos rechazados
+que seguían sumando y doble conteo de pedidos con varios pagos). Además, el único
+test que podía protegerlo (`test_gross_matches_source_total`) validaba el
+comportamiento incorrecto, por lo que la suite en verde daba falsa confianza.
 
-- Conversión a EUR con `rate_to_eur` en `daily_sales` y `top_customers` (1, 2).
-- `sales_date` en `Europe/Madrid` mediante la función SQLite `madrid_date` (3).
+La rama de refunds y `daily_customer_metrics` (tickets KIV-101/102) estaba
+sólida: ya convertía a EUR correctamente y estaba bien cubierta por tests. Es
+importante subrayar que **los bugs de `daily_sales`/`top_customers` no afectaban
+a `daily_customer_metrics.csv`**: las tres salidas son ramas independientes que
+parten de `staging.sql`; ninguna lee a las otras como fuente. Sus importes eran
+correctos desde el principio.
+
+### Qué se ha aplicado (12 hallazgos, 10 aceptados)
+
+Salidas `daily_sales` y `top_customers`:
+
+- Conversión a EUR con `rate_to_eur` (1, 2).
+- `sales_date` en `Europe/Madrid` mediante la función SQLite `madrid_date`, sobre
+  `staging.sql` (3).
 - `country` no informado (NULL o cadena vacía) → `UNKNOWN`, con cliente
   deduplicado por `LEFT JOIN` (4, 7).
-- Pedidos rechazados excluidos de ambas salidas (6).
-- `test_gross_matches_source_total` recalculado con FX y exclusiones, más tests
-  de zona horaria, `UNKNOWN`, conversión EUR y moneda no convertible (5).
+- Pedidos rechazados (moneda no convertible / importe nulo) excluidos (6).
 - Cada venta cuenta una sola vez pese a varios pagos `captured`, usando `EXISTS`
-  en vez de `JOIN stg_payments` (10).
-- `daily_customer_metrics` usa también `madrid_date` para `metric_date` y
-  `last_purchase_date`, por coherencia con `daily_sales` (11).
-- `country` vacío → `UNKNOWN` también en `daily_customer_metrics`, unificando el
-  criterio del hallazgo 4 (12).
+  en vez de `JOIN stg_payments` (10, detectado al implementar).
 
-Se rechazan 8 y 9 por quedar fuera del alcance y no afectar a las salidas.
+Salida `daily_customer_metrics` (mejoras de coherencia, no arrastres de lo
+anterior):
 
-**Verificación:** `uv run python tasks.py test` → 40 pasan; `check` sin errores;
-salida idempotente entre ejecuciones.
+- `metric_date` y `last_purchase_date` en `Europe/Madrid` con `madrid_date` (11).
+- `country` vacío → `UNKNOWN`, unificando el criterio del hallazgo 4 (12).
+
+Tests (5):
+
+- `test_gross_matches_source_total` recalculado aplicando FX y exclusiones.
+- Nuevos tests de zona horaria, `UNKNOWN`, conversión EUR y moneda no convertible
+  en `daily_sales`, más zona horaria y `UNKNOWN` en `daily_customer_metrics`.
+
+### Rechazados
+
+- **8** (columnas monetarias como texto en `daily_customer_metrics`) y **9**
+  (interpolación del nombre de tabla en `export_table`): fuera del alcance y sin
+  impacto en las salidas contractuales. Motivo en la tabla.
+
+### Verificación
+
+`uv run python tasks.py test` → **40 pasan**; `check` sin errores; salida
+idempotente entre ejecuciones.
