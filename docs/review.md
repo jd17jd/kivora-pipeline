@@ -71,8 +71,8 @@ Tests (5):
 
 ### Rechazados
 
-- **8** (columnas monetarias como texto en `daily_customer_metrics`) y **9**
-  (interpolación del nombre de tabla en `export_table`): fuera del alcance y sin
+- **8** (columnas monetarias como texto en `daily_customer_metrics`) y
+- **9** (interpolación del nombre de tabla en `export_table`): fuera del alcance y sin
   impacto en las salidas contractuales. Motivo en la tabla.
 
 ### Verificación
