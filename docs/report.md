@@ -206,7 +206,64 @@ con el código roto (columna "Fallo discriminante"). Oráculo de parada:
 
 ## 5. Cambio de esquema
 
-_Pendiente de completar en fase 5._
+**El cambio (KIV-102).** Desde el **8 de septiembre de 2026** la tienda publica
+`refunds.json` en un formato nuevo: el campo `amount` pasa a llamarse
+`refund_amount` y aparece un campo `reason` (texto, puede ser `null`). Ambos
+formatos conviven en `data/inbox/`, que es inmutable: días 04–07 en formato
+antiguo (32 devoluciones) y días 08–10 en formato nuevo (15). El pipeline debe
+aceptar los dos.
+
+**Impacto primero, código después.** Antes de tocar nada, pedí al agente un
+análisis de impacto y lo verifiqué contra los datos. Lo que pasaba *hoy* con los
+datos nuevos: `kivora/ingest.py` leía la clave `r["amount"]` de forma directa,
+así que el pipeline **abortaba con `KeyError: 'amount'`** en el primer registro
+del día 08 (R-1033) y **no generaba ninguna salida** —ni siquiera
+`daily_sales.csv` ni `top_customers.csv`, que no dependen de devoluciones—.
+Finanzas y Dirección Comercial se quedaban sin cifras. El análisis se consolidó
+en `docs/specs/KIV-102/impact.md` y se commiteó **antes** del primer commit de
+código (se comprueba en el historial).
+
+| Componente | ¿Afectado? | Por qué |
+| --- | --- | --- |
+| `kivora/ingest.py` (`load_refunds`) | **Sí — la rotura** | leía `r["amount"]` por clave directa |
+| `sql/staging_refunds.sql`, `sql/daily_customer_metrics.sql` | No | si el importe se normaliza en la ingesta, el SQL sigue leyendo la misma columna |
+| `tests/test_pipeline.py` | Sí | cobertura ciega: la suite solo procesaba los días 01–07 |
+| `docs/sources.md`, spec `customer-metrics` | Sí | documentar los dos formatos y `reason` |
+| Contrato `daily_sales`, esquema de `output/` | No | el cambio **no es BREAKING** |
+
+**Especificación y plan (solo lo que cambia).** El cambio se gestionó como un
+change de OpenSpec, `support-refunds-v2` (archivado en
+`openspec/changes/archive/2026-12-23-support-refunds-v2/`), con sus entregables
+replicados en `docs/specs/KIV-102/` (`impact.md`, `spec.md`, `plan.md`). La
+decisión de diseño central: **normalizar el importe en la ingesta**
+(`r.get("refund_amount", r.get("amount"))`) e insertarlo en la misma columna
+`raw_refunds.amount`, de modo que el SQL y la exportación no cambian; y
+**ignorar `reason`** sin añadir columna, porque no entra en ninguna métrica ni
+en los contratos de salida. Superficie de cambio en código: una función.
+
+**Tests que fallan con el código viejo y pasan con el nuevo.** Se eligieron
+devoluciones reales del inbox y se verificó cada cifra contra el dato antes de
+escribir el assert (tolerancia `pytest.approx(x, abs=0.005)`):
+
+| Test | Dato real | Cifra esperada | Falla con el código viejo porque… |
+| --- | --- | --- | --- |
+| `test_new_format_refund_in_staging` | R-1038 → K-10098 (EUR) | `amount_eur = 26.94` | `KeyError: 'amount'` en la ingesta |
+| `test_new_format_refund_in_daily_metrics` | R-1038, C006, 2026-09-08 | `refunded_amount = 26.94`, `refunds_count = 1` | ídem |
+| `test_new_format_refund_currency_conversion` | R-1044 → K-10101 (GBP) | `35.42 × 1.17 = 41.44` | ídem; además prueba que la conversión usa la moneda del **pedido** |
+| `test_new_format_reason_ignored` | R-1038 (lleva `reason`) | `reason` no es columna de salida | ídem |
+| `test_both_formats_coexist_old_figures_unchanged` | R-1017 = 39.34; C011/09-04 = 20.00 | cifras antiguas idénticas con inbox 01–10 | ídem |
+
+El hallazgo que destapó el análisis: la suite estaba en **falso verde**. El
+helper fijaba `ALL_DAYS = 01–07` (todo formato antiguo), así que los 28 tests
+pasaban sin tocar nunca el código roto. Para cubrir el formato nuevo se añadió
+un helper que copia el inbox real completo (hasta el día 10, necesario para que
+`MAX(_day)` no rechace las devoluciones nuevas como «futuras»).
+
+**Cierre.** Tras implementar: `uv run python tasks.py test` → **33 passed**;
+`tasks.py check` sin errores; `git diff sql/` vacío (SQL intacto). Al archivar,
+el delta se sincronizó sobre `openspec/specs/customer-metrics/spec.md`
+(requisito "Ingesta de devoluciones") y `openspec validate --specs` pasa en
+verde.
 
 ---
 
