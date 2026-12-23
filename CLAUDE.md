@@ -4,8 +4,8 @@ Pipeline diario de ventas de la tienda online Kivora. Procesa los pedidos, clien
 
 ## Salida
 
-- `output/daily_sales.csv` — ventas por día y país, en EUR. Consumidor: Dirección Comercial. Contrato: `docs/data-contracts/daily_sales.md`.
-- `output/top_customers.csv` — los diez clientes que más han comprado.
+- `output/daily_sales.csv`: ventas por día y país, en EUR. Consumidor: Dirección Comercial. Contrato: `docs/data-contracts/daily_sales.md`.
+- `output/top_customers.csv`: los diez clientes que más han comprado.
 
 ## Comandos
 
@@ -25,12 +25,12 @@ Los tres argumentos tienen esos valores por defecto.
 
 ## Estructura
 
-- `kivora/` — código del pipeline (`__main__.py`, `ingest.py`, `pipeline.py`, `check.py`)
-- `sql/` — transformaciones SQL (SQLite): `staging.sql`, `daily_sales.sql`, `top_customers.sql`
-- `data/inbox/` — entregas de la tienda; **no se modifican nunca**
-- `data/reference/` — tablas de referencia (`fx_rates.csv`: tipos de cambio a EUR)
-- `output/` — salida del pipeline (regenerable; no incluir en commits)
-- `tests/` — tests pytest
+- `kivora/`: código del pipeline (`__main__.py`, `ingest.py`, `pipeline.py`, `check.py`)
+- `sql/`: transformaciones SQL (SQLite): `staging.sql`, `daily_sales.sql`, `top_customers.sql`
+- `data/inbox/`: entregas de la tienda; **no se modifican nunca**
+- `data/reference/`: tablas de referencia (`fx_rates.csv`: tipos de cambio a EUR)
+- `output/`: salida del pipeline (regenerable; no incluir en commits)
+- `tests/`: tests pytest
 
 ## Restricciones
 
