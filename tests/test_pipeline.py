@@ -635,3 +635,96 @@ def test_pipeline_idempotent(tmp_path):
     for name, content in files.items():
         assert (out / name).read_text(encoding="utf-8") == content, \
             f"{name} difiere tras la segunda ejecución"
+
+
+# ---------------------------------------------------------------------------
+# Sección 4 · Nuevo formato de refunds.json (refund_amount) — datos reales
+# ---------------------------------------------------------------------------
+# Desde 2026-09-08 la tienda renombró el campo `amount` a `refund_amount` y
+# añadió `reason`. R-1038 es una devolución real del día 08 (data/inbox/
+# 2026-09-08/refunds.json): refund_amount 26.94 sobre el pedido K-10098, que es
+# de C006, confirmed y en EUR (data/inbox/2026-09-05/orders.csv). Al ser EUR, la
+# conversión es ×1.0 y amount_eur = 26.94 EUR exactos. El inbox se copia entero
+# para que MAX(_day)=2026-09-10 y la devolución no se rechace por fecha (D12).
+
+def all_days_inbox(tmp_path):
+    """Copia de TODOS los días reales de data/inbox (incluye el nuevo formato, días 08–10)."""
+    inbox = tmp_path / "inbox"
+    for src in sorted(INBOX.iterdir()):
+        if not src.is_dir():
+            continue
+        dst = inbox / src.name
+        dst.mkdir(parents=True)
+        for f in src.iterdir():
+            (dst / f.name).write_bytes(f.read_bytes())
+    return inbox
+
+
+# Integración (inbox real)
+def test_new_format_refund_in_staging(tmp_path):
+    """R-1038 (formato nuevo, refund_amount 26.94 sobre K-10098 en EUR) llega a
+    stg_refunds con amount_eur = 26.94. Falla si R-1038 no está en stg_refunds
+    (hoy el pipeline revienta con KeyError: 'amount' al leer el nuevo formato)."""
+    inbox = all_days_inbox(tmp_path)
+    out = tmp_path / "out"
+    run(inbox, REFERENCE, out)
+    db = sqlite3.connect(out / "warehouse.db")
+    row = db.execute("SELECT amount_eur FROM stg_refunds WHERE refund_id='R-1038'").fetchone()
+    db.close()
+    assert row is not None, "R-1038 no está en stg_refunds"
+    assert row[0] == pytest.approx(26.94, abs=0.005), \
+        f"R-1038 esperaba 26.94 EUR en stg_refunds, fue {row[0]}"
+
+
+# Integración (inbox real)
+def test_new_format_refund_in_daily_metrics(tmp_path):
+    """La devolución R-1038 (formato nuevo) se atribuye a (2026-09-08, C006) en
+    daily_customer_metrics: refunded_amount = 26.94 EUR y refunds_count = 1.
+    C006 no tiene otras devoluciones ese día, así que el importe es exacto.
+    Falla si la fila no existe o el importe/recuento no coincide."""
+    inbox = all_days_inbox(tmp_path)
+    out = tmp_path / "out"
+    run(inbox, REFERENCE, out)
+    row = find_row(metrics(out), "2026-09-08", "C006")
+    assert row is not None, "falta la fila (2026-09-08, C006) en daily_customer_metrics"
+    assert float(row["refunded_amount"]) == pytest.approx(26.94, abs=0.005), \
+        f"C006 el 2026-09-08 esperaba 26.94 EUR devueltos, fue {row['refunded_amount']}"
+    assert row["refunds_count"] == "1", \
+        f"C006 el 2026-09-08 esperaba refunds_count=1, fue {row['refunds_count']}"
+
+
+# Integración (inbox real)
+def test_new_format_refund_currency_conversion(tmp_path):
+    """R-1044 (formato nuevo) sobre K-10101, pedido en GBP: refund_amount 35.42 × 1.17
+    = 41.44 EUR. Confirma que el importe del nuevo formato pasa por la conversión con la
+    moneda del PEDIDO (GBP), no por la identidad EUR. Verificado contra
+    data/inbox/2026-09-10/refunds.json y data/inbox/2026-09-05/orders.csv.
+    Falla si R-1044 no está en stg_refunds o si amount_eur no es 41.44."""
+    inbox = all_days_inbox(tmp_path)
+    out = tmp_path / "out"
+    run(inbox, REFERENCE, out)
+    db = sqlite3.connect(out / "warehouse.db")
+    row = db.execute("SELECT amount_eur FROM stg_refunds WHERE refund_id='R-1044'").fetchone()
+    db.close()
+    assert row is not None, "R-1044 no está en stg_refunds"
+    assert row[0] == pytest.approx(41.44, abs=0.005), \
+        f"R-1044 esperaba 41.44 EUR (35.42 GBP × 1.17), fue {row[0]}"
+
+
+# Integración (inbox real)
+def test_new_format_reason_ignored(tmp_path):
+    """El campo `reason` del nuevo formato se ignora (design D2): una devolución que lo
+    lleva (R-1038, reason 'cambio de opinión') se procesa con normalidad y `reason` no
+    se filtra como columna a la salida de negocio daily_customer_metrics.csv.
+    Falla si R-1038 no llega a stg_refunds o si `reason` aparece en la salida."""
+    inbox = all_days_inbox(tmp_path)
+    out = tmp_path / "out"
+    run(inbox, REFERENCE, out)
+    db = sqlite3.connect(out / "warehouse.db")
+    row = db.execute("SELECT amount_eur FROM stg_refunds WHERE refund_id='R-1038'").fetchone()
+    db.close()
+    assert row is not None, "R-1038 (lleva reason) debería procesarse en stg_refunds"
+    with open(out / "daily_customer_metrics.csv", encoding="utf-8", newline="") as fh:
+        columns = csv.DictReader(fh).fieldnames
+    assert "reason" not in columns, \
+        f"'reason' no debe aparecer en daily_customer_metrics.csv; columnas: {columns}"
