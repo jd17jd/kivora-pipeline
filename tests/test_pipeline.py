@@ -84,7 +84,7 @@ def test_gross_matches_source_total(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Helpers for new tests
+# Helpers para los tests nuevos
 # ---------------------------------------------------------------------------
 
 ALL_DAYS = [f"2026-09-0{i}" for i in range(1, 8)]
@@ -125,7 +125,7 @@ def find_row(rows, metric_date, customer_id):
 
 
 # ---------------------------------------------------------------------------
-# Section 1 tests
+# Sección 1 · Ingesta de devoluciones
 # ---------------------------------------------------------------------------
 
 # Integración (inbox real)
@@ -158,7 +158,7 @@ def test_missing_refunds_file(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Section 2 tests
+# Sección 2 · Staging y rechazo
 # ---------------------------------------------------------------------------
 
 # Integración (inbox real)
@@ -175,7 +175,9 @@ def test_staging_refunds(tmp_path):
 
 # Unitario (fixture)
 def test_staging_rejected(tmp_path):
-    """Tres casos de rechazo: order_id inexistente, moneda desconocida, importe nulo."""
+    """Dos casos de rechazo: order_id inexistente, importe nulo.
+    El campo currency del refund se ignora (D5): un refund con currency=XYZ
+    sobre un pedido EUR válido NO se rechaza."""
     order = {"order_id": "K-R1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
              "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
              "total_amount": "50.00"}
@@ -186,8 +188,8 @@ def test_staging_rejected(tmp_path):
     write_refunds(tmp_path / "inbox", "2026-09-01", [
         {"refund_id": "R-BAD1", "order_id": "K-NOTEXIST", "refunded_at": "2026-09-01T11:00:00Z",
          "amount": 10.0, "currency": "EUR"},
-        {"refund_id": "R-BAD2", "order_id": "K-R1", "refunded_at": "2026-09-01T11:00:00Z",
-         "amount": 5.0, "currency": "XYZ"},
+        {"refund_id": "R-OK", "order_id": "K-R1", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": 5.0, "currency": "XYZ"},  # currency ignorado; usa EUR del pedido → aceptado
         {"refund_id": "R-BAD3", "order_id": "K-R1", "refunded_at": "2026-09-01T11:00:00Z",
          "amount": None, "currency": "EUR"},
     ])
@@ -195,12 +197,36 @@ def test_staging_rejected(tmp_path):
     rejected = read_csv(tmp_path / "out" / "rejected.csv")
     ids = {r["record_id"] for r in rejected}
     assert "R-BAD1" in ids, "R-BAD1 (order_id inexistente) debe rechazarse"
-    assert "R-BAD2" in ids, "R-BAD2 (moneda desconocida) debe rechazarse"
+    assert "R-OK" not in ids, "R-OK (currency del refund ignorada, pedido EUR válido) NO debe rechazarse"
     assert "R-BAD3" in ids, "R-BAD3 (importe nulo) debe rechazarse"
 
 
+# Integración (inbox real)
+def test_refund_on_cancelled_order(tmp_path):
+    """D8: R-1005 (K-10149, cancelled) debe estar en rejected.csv con la razón
+    correcta y NO debe generar ningún refunded_amount para C014 el 2026-09-05."""
+    out = run_full(tmp_path)
+    rejected = read_csv(out / "rejected.csv")
+    # R-1005 rechazada con la razón de 'pedido no confirmado'
+    r1005 = [r for r in rejected if r["record_id"] == "R-1005"]
+    assert r1005, "R-1005 debe aparecer en rejected.csv"
+    assert r1005[0]["reason"] == "order not confirmed: K-10149 (status=cancelled)", \
+        f"razón incorrecta: {r1005[0]['reason']}"
+    # R-1003 mantiene su razón distinta (pedido inexistente)
+    r1003 = [r for r in rejected if r["record_id"] == "R-1003"]
+    assert r1003, "R-1003 debe seguir apareciendo en rejected.csv"
+    assert r1003[0]["reason"] == "order not found: K-19999", \
+        f"la razón de R-1003 cambió: {r1003[0]['reason']}"
+    # C014 el 09-05 no tiene pedido confirmado ni refund válido: la fila NO debe existir.
+    # Si R-1005 se colara, aparecería con refunded_amount=75.
+    m = metrics(out)
+    c014_05 = find_row(m, "2026-09-05", "C014")
+    assert c014_05 is None, \
+        f"C014 NO debe tener fila el 2026-09-05 (R-1005 rechazada); fue {c014_05}"
+
+
 # ---------------------------------------------------------------------------
-# Section 3 tests
+# Sección 3 · Tabla daily_customer_metrics
 # ---------------------------------------------------------------------------
 
 # Integración (inbox real)
@@ -391,7 +417,7 @@ def test_negative_net_amount(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Section 4 tests
+# Sección 4 · Exportación de los tres ficheros nuevos
 # ---------------------------------------------------------------------------
 
 # Integración (inbox real)
@@ -430,7 +456,7 @@ def test_rejected_header_only(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Section 5 tests
+# Sección 5 · Informe de calidad
 # ---------------------------------------------------------------------------
 
 # Unitario (fixture)
@@ -475,8 +501,31 @@ def test_quality_report_fail(tmp_path):
     assert check["passed"] is False, "refunded_not_exceeds_gross debe fallar cuando la devolución > lo comprado"
 
 
+# Integración (inbox real)
+def test_quality_refund_exceeds_order(tmp_path):
+    """D9: las devoluciones de K-10148 (R-1004 55.20 + R-1009 46.00 = 101.20 EUR) superan
+    el importe de su pedido (100 USD × 0.92 = 92.00 EUR). refunded_not_exceeds_order
+    debe ser passed=False con failed_records=1. El control por cliente de C022
+    debe seguir passed=True (466.95 EUR comprado vs 126.02 EUR devuelto en total)."""
+    out = run_full(tmp_path)
+    report = json.loads((out / "quality_report.json").read_text())
+    checks = {c["name"]: c for c in report["checks"]}
+    # El control por pedido debe marcar exactamente 1 violación
+    per_order = checks.get("refunded_not_exceeds_order")
+    assert per_order is not None, "falta el control refunded_not_exceeds_order en el informe"
+    assert per_order["passed"] is False, \
+        "refunded_not_exceeds_order debe ser passed=False (K-10148 incumple)"
+    assert per_order["failed_records"] == 1, \
+        f"se esperaba 1 pedido incumplidor (K-10148), hubo {per_order['failed_records']}"
+    # El control por cliente debe seguir pasando (C022 comprado 466.95 >> 126.02 devuelto)
+    per_customer = checks.get("refunded_not_exceeds_gross")
+    assert per_customer is not None
+    assert per_customer["passed"] is True, \
+        "refunded_not_exceeds_gross (por cliente) debe seguir passed=True"
+
+
 # ---------------------------------------------------------------------------
-# Section 6 tests
+# Sección 6 · Tests de integración y oráculo
 # ---------------------------------------------------------------------------
 
 # Unitario (fixture)
@@ -502,50 +551,3 @@ def test_pipeline_idempotent(tmp_path):
     for name, content in files.items():
         assert (out / name).read_text(encoding="utf-8") == content, \
             f"{name} difiere tras la segunda ejecución"
-
-
-# Integración (inbox real)
-def test_refund_on_cancelled_order(tmp_path):
-    """D9: R-1005 (K-10149, cancelled) debe estar en rejected.csv con la razón
-    correcta y NO debe generar ningún refunded_amount para C014 el 2026-09-05."""
-    out = run_full(tmp_path)
-    rejected = read_csv(out / "rejected.csv")
-    # R-1005 rechazada con la razón de 'pedido no confirmado'
-    r1005 = [r for r in rejected if r["record_id"] == "R-1005"]
-    assert r1005, "R-1005 debe aparecer en rejected.csv"
-    assert r1005[0]["reason"] == "order not confirmed: K-10149 (status=cancelled)", \
-        f"razón incorrecta: {r1005[0]['reason']}"
-    # R-1003 mantiene su razón distinta (pedido inexistente)
-    r1003 = [r for r in rejected if r["record_id"] == "R-1003"]
-    assert r1003, "R-1003 debe seguir apareciendo en rejected.csv"
-    assert r1003[0]["reason"] == "order not found: K-19999", \
-        f"la razón de R-1003 cambió: {r1003[0]['reason']}"
-    # C014 el 09-05 no tiene pedido confirmado ni refund válido: la fila NO debe existir.
-    # Si R-1005 se colara, aparecería con refunded_amount=75.
-    m = metrics(out)
-    c014_05 = find_row(m, "2026-09-05", "C014")
-    assert c014_05 is None, \
-        f"C014 NO debe tener fila el 2026-09-05 (R-1005 rechazada); fue {c014_05}"
-
-
-# Integración (inbox real)
-def test_quality_refund_exceeds_order(tmp_path):
-    """D10: las devoluciones de K-10148 (R-1004 55.20 + R-1009 46.00 = 101.20 EUR) superan
-    el importe de su pedido (100 USD × 0.92 = 92.00 EUR). refunded_not_exceeds_order
-    debe ser passed=False con failed_records=1. El control por cliente de C022
-    debe seguir passed=True (466.95 EUR comprado vs 126.02 EUR devuelto en total)."""
-    out = run_full(tmp_path)
-    report = json.loads((out / "quality_report.json").read_text())
-    checks = {c["name"]: c for c in report["checks"]}
-    # El control por pedido debe marcar exactamente 1 violación
-    per_order = checks.get("refunded_not_exceeds_order")
-    assert per_order is not None, "falta el control refunded_not_exceeds_order en el informe"
-    assert per_order["passed"] is False, \
-        "refunded_not_exceeds_order debe ser passed=False (K-10148 incumple)"
-    assert per_order["failed_records"] == 1, \
-        f"se esperaba 1 pedido incumplidor (K-10148), hubo {per_order['failed_records']}"
-    # El control por cliente debe seguir pasando (C022 comprado 466.95 >> 126.02 devuelto)
-    per_customer = checks.get("refunded_not_exceeds_gross")
-    assert per_customer is not None
-    assert per_customer["passed"] is True, \
-        "refunded_not_exceeds_gross (por cliente) debe seguir passed=True"

@@ -6,16 +6,16 @@
   que lee `refunds.json` de cada subcarpeta de inbox, deduplica por `refund_id`
   (primera ocurrencia por orden de carpeta) e inserta en `raw_refunds`
   (`refund_id`, `order_id`, `refunded_at`, `amount`, `currency`, `_day`).
-  Verificación: `uv run python tasks.py test -k test_load_refunds` pasa en verde.
+  - Verificación: `uv run python tasks.py test -k test_load_refunds` pasa en verde.
 
-- [x] 1.2 Llamar a `load_refunds` desde `kivora/pipeline.py` tras `load_inbox`.
-  Verificación: `uv run python -m kivora` termina con código 0 sin errores en
-  consola; `warehouse.db` contiene la tabla `raw_refunds` con al menos 31 filas
-  (32 registros − 1 duplicado de R-1006).
+- [x] 1.2 Llamar a `load_refunds` desde `kivora/pipeline.py` tras `load_inbox`. 
+  - Verificación: `uv run python -m kivora` termina con código 0 sin errores en
+    consola; `warehouse.db` contiene la tabla `raw_refunds` con al menos 31 filas
+    (32 registros − 1 duplicado de R-1006).
 
 - [x] 1.3 Test: día sin `refunds.json` no produce error ni filas para ese día
-  en `raw_refunds`.
-  Verificación: `uv run python tasks.py test -k test_missing_refunds_file` verde.
+  en `raw_refunds`. 
+  - Verificación: `uv run python tasks.py test -k test_missing_refunds_file` verde.
 
 ## 2. Staging y rechazo
 
@@ -23,7 +23,7 @@
   `raw_refunds` convirtiendo `amount` a EUR con `ref_fx_rates`. Los registros
   con moneda no encontrada van a `stg_rejected` (`source='refunds'`,
   `record_id=refund_id`, `reason='currency not found: <XYZ>'`).
-  Verificación: `uv run python tasks.py test -k test_staging_refunds` verde.
+  - Verificación: `uv run python tasks.py test -k test_staging_refunds` verde.
 
 - [x] 2.2 Ampliar `sql/staging.sql` (o crear script separado): añadir
   `stg_rejected` para los pedidos con moneda no encontrada y para los pedidos
@@ -40,7 +40,7 @@
   desconocida, rechazo por `amount` nulo.
   Verificación: `uv run python tasks.py test -k test_rejected` pasa con 3 casos.
 
-- [x] 2.5 Test (D9 — devolución sobre pedido no confirmado): datos reales.
+- [x] 2.5 Test (D8 — devolución sobre pedido no confirmado): datos reales.
   R-1005 (C014, 75.00 EUR, `refunded_at = 2026-09-05`) referencia K-10149, cuyo
   `status` más reciente es `cancelled` (`2026-09-05/orders.csv`).
   - `rejected.csv` contiene R-1005 con `reason = 'order not confirmed: K-10149
@@ -217,7 +217,7 @@
   total devuelto supera el total comprado en los datos de prueba.
   Verificación: `uv run python tasks.py test -k test_quality_report_fail` verde.
 
-- [x] 5.3 Test (D10 — `refunded_not_exceeds_order`, datos reales): ejecuta el
+- [x] 5.3 Test (D9 — `refunded_not_exceeds_order`, datos reales): ejecuta el
   pipeline sobre `data/inbox/` completo y verifica que `quality_report.json`:
   - contiene el check `refunded_not_exceeds_order` con `passed=false` y
     `failed_records=1`, correspondiente a K-10148 (C022, 100.00 USD × 0.92 =

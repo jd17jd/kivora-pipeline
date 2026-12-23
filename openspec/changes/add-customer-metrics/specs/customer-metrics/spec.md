@@ -49,17 +49,16 @@ silenciosamente (no van a `rejected.csv`).
 El pipeline SHALL convertir todos los importes a EUR usando
 `data/reference/fx_rates.csv` (`importe × rate_to_eur`). Las monedas
 conocidas son EUR (1.0), GBP (1.17) y USD (0.92). La moneda se lee del
-campo `currency` del pedido para `gross_amount` y del campo `currency` de
-la devolución para `refunded_amount`.
+campo `currency` del pedido tanto para `gross_amount` como para
+`refunded_amount`. El campo `currency` de la devolución se ignora.
 
-Si la moneda de un registro (pedido o devolución) no existe en
-`fx_rates.csv`, ese registro MUST ir a `rejected.csv` con
-`reason = "currency not found: <XYZ>"`.
+Si la moneda de un pedido no existe en `fx_rates.csv`, ese pedido MUST ir a
+`rejected.csv` con `reason = "currency not found: <XYZ>"`.
 
-#### Scenario: Devolución en GBP
+#### Scenario: Devolución en GBP (moneda del pedido)
 
-- **WHEN** la devolución `R-1017` tiene `amount = 33.62` y `currency = GBP`
-  (rate 1.17)
+- **WHEN** el pedido `K-10060` tiene `currency = GBP` (rate 1.17) y la
+  devolución `R-1017` tiene `amount = 33.62` (en la moneda del pedido)
 - **THEN** el importe devuelto para ese registro se computa como
   `33.62 × 1.17 = 39.34 EUR` (redondeo a 2 decimales)
 
