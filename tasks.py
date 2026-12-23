@@ -182,17 +182,28 @@ def acceptance(_):
             except ValueError:
                 fail("R-1006 dedup", f"refunded_amount not numeric: {actual!r}")
 
-        # Scenario: quality_report.json — dos checks, ambos passed
+        # Scenario: quality_report.json — 3 checks; los dos primeros pasan,
+        # el tercero (refunded_not_exceeds_order) falla con K-10148 (1 infractor conocido)
         with open(out / "quality_report.json", encoding="utf-8") as fh:
             report = json.load(fh)
         checks_list = report.get("checks", [])
-        if len(checks_list) != 2:
-            fail("quality_report", f"expected 2 checks, got {len(checks_list)}")
+        if len(checks_list) != 3:
+            fail("quality_report", f"expected 3 checks, got {len(checks_list)}")
+        expected = {
+            "net_equals_gross_minus_refunded": (True, 0),
+            "refunded_not_exceeds_gross": (True, 0),
+            "refunded_not_exceeds_order": (False, 1),  # K-10148: 101.20 EUR > 92.00 EUR pedido
+        }
         for chk in checks_list:
-            if not chk.get("passed"):
-                fail("quality_report", f"check {chk.get('name')!r} not passed: {chk}")
-            if chk.get("failed_records", 0) != 0:
-                fail("quality_report", f"check {chk.get('name')!r} has failed_records={chk['failed_records']}")
+            name = chk.get("name")
+            if name not in expected:
+                fail("quality_report", f"unexpected check name: {name!r}")
+                continue
+            exp_passed, exp_failed = expected[name]
+            if chk.get("passed") != exp_passed:
+                fail("quality_report", f"check {name!r}: expected passed={exp_passed}, got {chk.get('passed')}")
+            if chk.get("failed_records", 0) != exp_failed:
+                fail("quality_report", f"check {name!r}: expected failed_records={exp_failed}, got {chk.get('failed_records', 0)}")
 
         # Scenario: idempotencia — segunda ejecución produce bytes idénticos
         with tempfile.TemporaryDirectory() as tmp2:

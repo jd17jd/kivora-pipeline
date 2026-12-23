@@ -196,6 +196,54 @@ errores de punto flotante que hagan fallar el control.
 C021 compró K-10060 (GBP 67.25) → `ROUND(67.25 × 1.17, 2) = 78.68 EUR`.
 En la fila `(2026-09-04, C021)`: `net_amount = 78.68 − 39.34 = 39.34 EUR`.
 
+### D9: Rechazo de devoluciones sobre pedidos no confirmados
+
+**Decisión:** una devolución cuyo `order_id` existe en `stg_orders` pero con
+`status ≠ confirmed` se rechaza a `rejected.csv` con
+`reason = 'order not confirmed: <id> (status=<status>)'`. No suma a
+`refunded_amount` ni a `refunds_count`.
+
+**Motivo:** surgida en implementación al introducir la deduplicación por
+`MAX(updated_at)` (que hace que K-10149 sobreviva como `cancelled` en
+`stg_orders`). Sin esta regla, R-1005 (75.00 EUR sobre K-10149 cancelled)
+entraría en `stg_refunds` y distorsionaría las métricas de C014.
+
+**Alternativa considerada:** solo rechazar si el `order_id` no existe (D3
+original). Descartada porque no cubre el caso de pedidos que primero aparecen
+como `confirmed` y luego son actualizados a `cancelled` entre entregas.
+
+**Distinción respecto a D3:**
+
+| Situación | Razón en `rejected.csv` |
+|---|---|
+| `order_id` no encontrado en ningún inbox | `order not found: <id>` |
+| `order_id` existe pero `status ≠ confirmed` | `order not confirmed: <id> (status=<status>)` |
+
+**Caso real:** R-1005 → K-10149 (`status=cancelled` tras `MAX(updated_at)`).
+
+### D10: Tercer control de calidad — `refunded_not_exceeds_order`
+
+**Decisión:** añadir un tercer check en `quality_report.json` que verifica,
+para cada pedido confirmado, que `SUM(amount_eur de sus refunds) ≤ importe_eur
+del pedido`. Se añade SIN modificar el check per-cliente existente
+(`refunded_not_exceeds_gross`), que responde una pregunta distinta.
+
+**Motivo:** el check per-cliente de C022 pasa (466.95 EUR gross vs 126.02 EUR
+refunded) aunque K-10148 viola a nivel de pedido (101.20 EUR devueltos >
+92.00 EUR de pedido). La violación queda absorbida por los otros pedidos del
+cliente. Un check per-pedido expone esta situación sin romper el contrato del
+check existente.
+
+**Alternativa considerada:** cambiar `refunded_not_exceeds_gross` de per-cliente
+a per-pedido. Descartada porque modifica el contrato ya especificado y rompe
+el test 5.2 existente; añadir un tercer check es estrictamente aditivo.
+
+**Caso real:** K-10148 (C022, 100.00 USD × 0.92 = 92.00 EUR). Devoluciones:
+R-1004 (55.20 EUR) + R-1009 (46.00 EUR) = 101.20 EUR > 92.00 EUR.
+
+**Implementación:** consulta SQL agrupada por `order_id` sobre `stg_orders`
+y `stg_refunds`, con `SUM(amount_eur) > ROUND(total_amount * rate_to_eur, 2)`.
+
 ## Aclaraciones sobre ambigüedades del ticket
 
 | # | Ambigüedad | Opciones | Decisión | Motivo |
@@ -209,6 +257,8 @@ En la fila `(2026-09-04, C021)`: `net_amount = 78.68 − 39.34 = 39.34 EUR`.
 | A7 | ¿Pedidos con `status ≠ confirmed` se incluyen o ignoran? | (a) solo confirmed; (b) todos | (a) solo confirmed — igual que `daily_sales` | Consistencia con el pipeline existente |
 | A8 | ¿`last_purchase_date` = MAX del día o MAX acumulado ≤ `metric_date`? | (a) MAX acumulado ≤ `metric_date`; (b) MAX del propio día | (a) MAX acumulado — ver D7 | Filas de solo-devolución deben mostrar la última compra conocida |
 | A9 | ¿Cuándo redondear los importes EUR? | (a) al convertir, antes de agregar; (b) solo al exportar | (a) al convertir — ver D8 | Evita acumulación de errores de punto flotante en el control `net = gross − refunded` |
+| A10 | ¿Devolución sobre pedido cancelado → rechazada o incluida? | (a) rechazada con razón explícita; (b) incluida (ya no hay gross pero se contabiliza) | (a) rechazada — ver D9 | Sin pedido confirmado no hay gross de referencia; incluirla crearía `net_amount` negativo sin causa visible |
+| A11 | ¿Control `refunded_not_exceeds_gross` per-cliente o per-pedido? | (a) cambiar a per-pedido; (b) añadir tercer check per-pedido | (b) añadir tercer check — ver D10 | Cambiar el check existente rompe su contrato; un tercer check es aditivo y expone K-10148 sin ocultar la perspectiva de cliente |
 
 ## Risks / Trade-offs
 

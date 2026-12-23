@@ -164,12 +164,35 @@ Causas de rechazo obligatorias:
 
 - **WHEN** la devolución `R-1003` referencia `order_id = K-19999`, que no
   existe en ningún `orders.csv` del inbox
-- **THEN** `rejected.csv` contiene:
+- **THEN** `rejected.csv` contiene la fila:
 
   ```
-  source,record_id,reason
   refunds,R-1003,order not found: K-19999
   ```
+
+---
+
+### Requirement: Rechazo de devoluciones sobre pedidos no confirmados
+
+Una devolución cuyo `order_id` existe en el inbox pero cuyo pedido tiene
+`status ≠ confirmed` SHALL rechazarse a `rejected.csv` con
+`reason = 'order not confirmed: <id> (status=<status>)'`.
+No suma a `refunded_amount` ni a `refunds_count`.
+
+#### Scenario: Devolución sobre pedido cancelado
+
+- **WHEN** el pedido `K-10149` aparece como `confirmed` en
+  `2026-09-04/orders.csv` y como `cancelled` en `2026-09-05/orders.csv`
+  (el pipeline retiene la versión más reciente: `cancelled`), y la
+  devolución `R-1005` (75.00 EUR, `refunded_at = 2026-09-05`) referencia
+  `order_id = K-10149`
+- **THEN** `rejected.csv` contiene la fila:
+
+  ```
+  refunds,R-1005,order not confirmed: K-10149 (status=cancelled)
+  ```
+- **AND** la fila `(2026-09-05, C014)` **no** incluye los 75.00 EUR de
+  `R-1005` en `refunded_amount`
 
 ---
 
@@ -197,6 +220,27 @@ Los controles obligatorios son:
 - **WHEN** todos los registros procesados son válidos
 - **THEN** `quality_report.json` contiene exactamente dos checks, ambos con
   `"passed": true` y `"failed_records": 0`
+
+---
+
+### Requirement: Control de calidad por pedido — `refunded_not_exceeds_order`
+
+El pipeline SHALL incluir en `quality_report.json` un tercer check
+`refunded_not_exceeds_order`: para cada pedido confirmado, la suma de sus
+devoluciones en EUR no supera el importe del pedido en EUR.
+`failed_records` cuenta los `order_id` infractores.
+
+#### Scenario: Pedido con devoluciones que superan su importe
+
+- **WHEN** el pedido `K-10148` (C022, 100.00 USD × 0.92 = 92.00 EUR) tiene
+  las devoluciones `R-1004` (60.00 USD × 0.92 = 55.20 EUR, 2026-09-05) y
+  `R-1009` (50.00 USD × 0.92 = 46.00 EUR, 2026-09-07); total devuelto =
+  101.20 EUR > 92.00 EUR de pedido
+- **THEN** `quality_report.json` tiene el check `refunded_not_exceeds_order`
+  con `"passed": false` y `"failed_records": 1` (K-10148)
+- **AND** el check `refunded_not_exceeds_gross` para C022 tiene
+  `"passed": true` (C022 tiene 466.95 EUR gross vs 126.02 EUR refunded
+  en total — la violación per-pedido queda absorbida a nivel cliente)
 
 ---
 

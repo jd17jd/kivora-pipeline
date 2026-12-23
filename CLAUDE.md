@@ -38,6 +38,15 @@ Los tres argumentos tienen esos valores por defecto.
 - Los importes de entrada **no vienen en euros**: pueden ser EUR, GBP o USD. La conversión a EUR se hace en el pipeline usando `data/reference/fx_rates.csv` (`importe × rate_to_eur`).
 - Solo se usa la biblioteca estándar de Python (SQLite incluido), más `tzdata` y `pytest`. No añadir otras dependencias.
 
+## Convenciones de tests
+
+- Idioma: docstrings y comentarios en español; nombres de función y claves de JSON/SQL en inglés (son identificadores).
+- `import` al inicio del archivo, nunca dentro de funciones.
+- Cada test debe **fallar con el código roto**: usa valores exactos esperados, no `>=` ni `!=` que pasarían con cualquier número.
+- Datos reales de `data/inbox/` siempre que existan; verifica la cifra contra los datos antes de afirmarla (no te fíes de números propuestos por el agente). Usa fixtures solo para casos que no existen en inbox (p. ej. `country=UNKNOWN`).
+- Si una fila no debe existir, afírmalo (`assert row is None`); no uses `if row:`, que hace pasar el test en vacío.
+- Tolerancia monetaria: compara importes con `pytest.approx(x, abs=0.005)`.
+
 ## Cuándo está terminado un trabajo
 
 - `uv run python tasks.py test` pasa en verde.

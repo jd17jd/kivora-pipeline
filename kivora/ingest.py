@@ -1,6 +1,7 @@
 """Load the raw sources into SQLite, as text, without cleaning anything."""
 
 import csv
+import json
 from pathlib import Path
 
 SOURCES = {
@@ -32,6 +33,26 @@ def load_inbox(conn, inbox):
             conn.executemany(f"INSERT INTO raw_{name} VALUES ({placeholders})", rows)
     conn.commit()
     return [d.name for d in days]
+
+
+def load_refunds(conn, inbox):
+    """Load refunds.json from each inbox day into raw_refunds, dedup by refund_id."""
+    _create(conn, "raw_refunds", ["refund_id", "order_id", "refunded_at", "amount", "currency", "_day"])
+    seen = set()
+    for day in sorted(p for p in Path(inbox).iterdir() if p.is_dir()):
+        path = day / "refunds.json"
+        if not path.exists():
+            continue
+        for r in json.loads(path.read_text(encoding="utf-8")):
+            rid = r["refund_id"]
+            if rid in seen:
+                continue
+            seen.add(rid)
+            conn.execute(
+                "INSERT INTO raw_refunds VALUES (?, ?, ?, ?, ?, ?)",
+                [rid, r["order_id"], r["refunded_at"], r["amount"], r["currency"], day.name],
+            )
+    conn.commit()
 
 
 def load_reference(conn, reference):

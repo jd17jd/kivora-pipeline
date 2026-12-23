@@ -2,47 +2,63 @@
 
 ## 1. Ingesta de devoluciones
 
-- [ ] 1.1 Añadir en `kivora/ingest.py` la función `load_refunds(conn, inbox)`
+- [x] 1.1 Añadir en `kivora/ingest.py` la función `load_refunds(conn, inbox)`
   que lee `refunds.json` de cada subcarpeta de inbox, deduplica por `refund_id`
   (primera ocurrencia por orden de carpeta) e inserta en `raw_refunds`
   (`refund_id`, `order_id`, `refunded_at`, `amount`, `currency`, `_day`).
   Verificación: `uv run python tasks.py test -k test_load_refunds` pasa en verde.
 
-- [ ] 1.2 Llamar a `load_refunds` desde `kivora/pipeline.py` tras `load_inbox`.
+- [x] 1.2 Llamar a `load_refunds` desde `kivora/pipeline.py` tras `load_inbox`.
   Verificación: `uv run python -m kivora` termina con código 0 sin errores en
   consola; `warehouse.db` contiene la tabla `raw_refunds` con al menos 31 filas
   (32 registros − 1 duplicado de R-1006).
 
-- [ ] 1.3 Test: día sin `refunds.json` no produce error ni filas para ese día
+- [x] 1.3 Test: día sin `refunds.json` no produce error ni filas para ese día
   en `raw_refunds`.
   Verificación: `uv run python tasks.py test -k test_missing_refunds_file` verde.
 
 ## 2. Staging y rechazo
 
-- [ ] 2.1 Crear `sql/staging_refunds.sql`: construye `stg_refunds` a partir de
+- [x] 2.1 Crear `sql/staging_refunds.sql`: construye `stg_refunds` a partir de
   `raw_refunds` convirtiendo `amount` a EUR con `ref_fx_rates`. Los registros
   con moneda no encontrada van a `stg_rejected` (`source='refunds'`,
   `record_id=refund_id`, `reason='currency not found: <XYZ>'`).
   Verificación: `uv run python tasks.py test -k test_staging_refunds` verde.
 
-- [ ] 2.2 Ampliar `sql/staging.sql` (o crear script separado): añadir
+- [x] 2.2 Ampliar `sql/staging.sql` (o crear script separado): añadir
   `stg_rejected` para los pedidos con moneda no encontrada y para los pedidos
   con `amount` nulo o no numérico.
   Verificación: `uv run python tasks.py test -k test_staging_rejected` verde.
 
-- [ ] 2.3 Añadir a `sql/staging_refunds.sql`: las devoluciones cuyo `order_id`
+- [x] 2.3 Añadir a `sql/staging_refunds.sql`: las devoluciones cuyo `order_id`
   no existe en `stg_orders` van a `stg_rejected`
   con `reason='order not found: <id>'`.
   Verificación: con inbox completo, `stg_rejected` contiene exactamente una fila
   para `R-1003` con `reason='order not found: K-19999'`.
 
-- [ ] 2.4 Test: rechazo por `order_id` inexistente, rechazo por moneda
+- [x] 2.4 Test: rechazo por `order_id` inexistente, rechazo por moneda
   desconocida, rechazo por `amount` nulo.
   Verificación: `uv run python tasks.py test -k test_rejected` pasa con 3 casos.
 
+- [x] 2.5 Test (D9 — devolución sobre pedido no confirmado): datos reales.
+  R-1005 (C014, 75.00 EUR, `refunded_at = 2026-09-05`) referencia K-10149, cuyo
+  `status` más reciente es `cancelled` (`2026-09-05/orders.csv`).
+  - `rejected.csv` contiene R-1005 con `reason = 'order not confirmed: K-10149
+    (status=cancelled)'`.
+  - R-1003 sigue con su razón distinta: `'order not found: K-19999'` (el pedido
+    no existe en absoluto; ambas razones deben convivir en `rejected.csv`).
+  - La fila `(2026-09-05, C014)` **no** incluye los 75.00 EUR de R-1005 en
+    `refunded_amount` (C014 no tiene pedidos confirmados ese día, así que la
+    fila no debe existir o tener `refunded_amount = 0.00`).
+  Datos reales: `data/inbox/2026-09-04/orders.csv`,
+  `data/inbox/2026-09-05/orders.csv`, `data/inbox/2026-09-05/refunds.json`.
+  El test falla si R-1005 aparece con razón incorrecta, si no aparece en
+  `rejected.csv`, o si su importe suma a `refunded_amount` de C014.
+  Verificación: `uv run python tasks.py test -k test_refund_on_cancelled_order` verde.
+
 ## 3. Tabla `daily_customer_metrics`
 
-- [ ] 3.1 Crear `sql/daily_customer_metrics.sql`: agrega `stg_orders` por
+- [x] 3.1 Crear `sql/daily_customer_metrics.sql`: agrega `stg_orders` por
   (`date(created_at)`, `customer_id`) para `orders_count`, `gross_amount` y
   `last_purchase_date`; une con `stg_refunds` agrupados por
   (`date(refunded_at)`, `customer_id`) para `refunded_amount` y
@@ -50,7 +66,7 @@
   Incluye `country` desde `customers` (`UNKNOWN` si no existe).
   Verificación: `uv run python tasks.py test -k test_daily_customer_metrics` verde.
 
-- [ ] 3.2 Test (Atribución por fecha del evento): la devolución R-1001 corresponde
+- [x] 3.2 Test (Atribución por fecha del evento): la devolución R-1001 corresponde
   al pedido K-10068 (`created_at 2026-09-03`) pero se realizó el
   `2026-09-04T10:15:00Z`. El `refunded_amount` debe aparecer
   en la fila `(2026-09-04, C011)`, **no** en `(2026-09-03, C011)`.
@@ -60,7 +76,7 @@
   en lugar de por `refunded_at` de la devolución.
   Verificación: `uv run python tasks.py test -k test_refund_date_attribution` verde.
 
-- [ ] 3.3 Test (varias devoluciones sobre el mismo pedido + no multiplicación por
+- [x] 3.3 Test (varias devoluciones sobre el mismo pedido + no multiplicación por
   join): K-10068 (C011, 89.90 EUR, `2026-09-03`) tiene dos devoluciones válidas:
   R-1001 (20.00 EUR, `2026-09-04`) y R-1007 (15.50 EUR, `2026-09-06`).
   - `(2026-09-03, C011)`: `orders_count=1`, `gross_amount=89.90`,
@@ -73,7 +89,7 @@
   `data/inbox/2026-09-04/refunds.json`, `data/inbox/2026-09-06/refunds.json`.
   Verificación: `uv run python tasks.py test -k test_multi_refunds_no_join_multiplication` verde.
 
-- [ ] 3.4 Test (deduplicación de pedidos entre carpetas de día distintas):
+- [x] 3.4 Test (deduplicación de pedidos entre carpetas de día distintas):
   K-10059 aparece en `2026-09-01/orders.csv` dos veces (duplicado exacto dentro
   del mismo día). K-10060 aparece en `2026-09-02/orders.csv` y en
   `2026-09-03/orders.csv` (mismo `order_id`, mismos datos, duplicado cross-day).
@@ -86,7 +102,7 @@
   `data/inbox/2026-09-02/orders.csv`, `data/inbox/2026-09-03/orders.csv`.
   Verificación: `uv run python tasks.py test -k test_cross_day_order_dedup` verde.
 
-- [ ] 3.5 Test (solo `status=confirmed`): K-10149 (`C014`, 75.00 EUR,
+- [x] 3.5 Test (solo `status=confirmed`): K-10149 (`C014`, 75.00 EUR,
   `created_at 2026-09-04`) tiene `status=cancelled` en
   `data/inbox/2026-09-05/orders.csv`. Ese pedido NO debe contribuir a
   `orders_count` ni a `gross_amount`. Si la fila `(2026-09-04, C014)` existe,
@@ -95,7 +111,7 @@
   Datos reales: `data/inbox/2026-09-05/orders.csv`.
   Verificación: `uv run python tasks.py test -k test_cancelled_order_excluded` verde.
 
-  - [ ] 3.6 Test (Conversión de moneda en refunds, datos reales): R-1017
+  - [x] 3.6 Test (Conversión de moneda en refunds, datos reales): R-1017
     (`order_id=K-10060`, `2026-09-04T13:20:00Z`) tiene `amount=33.62` y
     `currency=GBP` (rate 1.17 → 39.34 EUR). R-1004 (`order_id=K-10148`,
     `2026-09-05T09:30:00Z`) tiene `amount=60.00` y `currency=USD` (rate 0.92 →
@@ -106,7 +122,7 @@
     `data/inbox/2026-09-05/refunds.json`, `data/reference/fx_rates.csv`.
     Verificación: `uv run python tasks.py test -k test_refund_currency_conversion` verde.
 
-- [ ] 3.7 Test (`country=UNKNOWN` para cliente sin registro en `customers.csv`):
+- [x] 3.7 Test (`country=UNKNOWN` para cliente sin registro en `customers.csv`):
   fixture mínimo: un pedido confirmado de un `customer_id` que no existe en ningún
   `customers.csv` del inbox. La fila resultante debe  tener `country=UNKNOWN`.
   **Fixture:** no hay caso real en `data/inbox/`; el test construye un inbox
@@ -114,7 +130,7 @@
   El test falla si la implementación omite la fila o la deja con `country=NULL`.
   Verificación: `uv run python tasks.py test -k test_unknown_country` verde.
 
-- [ ] 3.8 Test (`last_purchase_date` global, no del día): fixture mínimo con
+- [x] 3.8 Test (`last_purchase_date` global, no del día): fixture mínimo con
   un cliente que tiene un pedido el día A y una devolución el día B > A sin
   pedidos en B. La fila `(B, cliente)` debe tener `last_purchase_date = A`.
   **Fixture:** el test construye un inbox temporal con `write_day` (no se usa
@@ -123,7 +139,7 @@
   pedidos del día B → la fila devuelve `last_purchase_date = NULL`.
   Verificación: `uv run python tasks.py test -k test_last_purchase_date_global` verde.
 
-- [ ] 3.9 Test (redondeo a 2 decimales, coherencia `net = gross − refunded`):
+- [x] 3.9 Test (redondeo a 2 decimales, coherencia `net = gross − refunded`):
   usa datos reales: K-10060 (C021, GBP 67.25 × 1.17 → 78.68 EUR) y la
   devolución R-1017 (GBP 33.62 × 1.17 → 39.34 EUR). En la fila `(2026-09-04, C021)`
   del CSV: `gross_amount = 78.68`, `refunded_amount = 39.34`, `net_amount = 39.34`,
@@ -134,7 +150,7 @@
   `net_amount ≠ gross_amount − refunded_amount` (en aritmética decimal de 2dp).
   Verificación: `uv run python tasks.py test -k test_rounding_consistency` verde.
 
-- [ ] 3.10 Test (`net_amount` negativo aceptado): comportamiento
+- [x] 3.10 Test (`net_amount` negativo aceptado): comportamiento
   documentado: cuando un cliente tiene una devolución un día en que no compró
   nada, la fila tiene `orders_count=0`, `gross_amount=0.00` y
   `net_amount = -refunded_amount` (negativo). Esto NO es un error.
@@ -152,7 +168,7 @@
 
 ## 4. Exportación de los tres ficheros nuevos
 
-- [ ] 4.1 Añadir en `kivora/pipeline.py` la exportación de `daily_customer_metrics`
+- [x] 4.1 Añadir en `kivora/pipeline.py` la exportación de `daily_customer_metrics`
   a CSV, `rejected` a CSV y `quality_report` a JSON.
   Scripts a ejecutar (en orden tras los existentes):
   `staging_refunds.sql`, `daily_customer_metrics.sql`, `rejected.sql`,
@@ -160,13 +176,13 @@
   Verificación: `uv run python -m kivora` produce los tres ficheros en `output/`;
   `uv run python tasks.py check` no reporta errores.
 
-- [ ] 4.2 Crear `sql/rejected.sql`: selecciona de `stg_rejected` y exporta con
+- [x] 4.2 Crear `sql/rejected.sql`: selecciona de `stg_rejected` y exporta con
   columnas `source`, `record_id`, `reason`. Si no hay rechazos, produce solo
   cabecera.
   Verificación: `rejected.csv` existe siempre tras la ejecución; con inbox
   completo contiene al menos la fila de `R-1003`.
 
-- [ ] 4.3 Test (formato de salida, fechas e importes): con inbox completo,
+- [x] 4.3 Test (formato de salida, fechas e importes): con inbox completo,
   verifica que `daily_customer_metrics.csv` cumple:
   (a) `metric_date` y `last_purchase_date` siguen exactamente el patrón
   `YYYY-MM-DD` (p.ej. `2026-09-04`, no `2026-9-4` ni timestamp);
@@ -177,7 +193,7 @@
   deja fechas sin cero de relleno.
   Verificación: `uv run python tasks.py test -k test_output_format` verde.
 
-- [ ] 4.4 Test (`rejected.csv` con solo cabecera cuando no hay rechazos): fixture
+- [x] 4.4 Test (`rejected.csv` con solo cabecera cuando no hay rechazos): fixture
   mínimo con un inbox sin ningún pedido ni devolución rechazable (todos con
   monedas conocidas, `amount` numérico, y todos los `order_id` de devoluciones
   existen). El fichero `rejected.csv` debe existir y contener exactamente una
@@ -187,7 +203,7 @@
 
 ## 5. Informe de calidad
 
-- [ ] 5.1 Crear `sql/quality_report.sql` (o lógica Python): calcula los dos
+- [x] 5.1 Crear `sql/quality_report.sql` (o lógica Python): calcula los dos
   controles obligatorios:
   1. `net_equals_gross_minus_refunded`: para cada fila de
      `daily_customer_metrics`, `|net - (gross - refunded)| ≤ 0.01`.
@@ -197,9 +213,24 @@
   Verificación: `uv run python tasks.py test -k test_quality_report` verde;
   con inbox limpio ambos checks tienen `passed=true`.
 
-- [ ] 5.2 Test: control `refunded_not_exceeds_gross` falla con un cliente cuyo
+- [x] 5.2 Test: control `refunded_not_exceeds_gross` falla con un cliente cuyo
   total devuelto supera el total comprado en los datos de prueba.
   Verificación: `uv run python tasks.py test -k test_quality_report_fail` verde.
+
+- [x] 5.3 Test (D10 — `refunded_not_exceeds_order`, datos reales): ejecuta el
+  pipeline sobre `data/inbox/` completo y verifica que `quality_report.json`:
+  - contiene el check `refunded_not_exceeds_order` con `passed=false` y
+    `failed_records=1`, correspondiente a K-10148 (C022, 100.00 USD × 0.92 =
+    92.00 EUR de pedido; R-1004 55.20 EUR + R-1009 46.00 EUR = 101.20 EUR
+    devueltos > 92.00 EUR).
+  - el check `refunded_not_exceeds_gross` sigue con `passed=true` (C022 tiene
+    466.95 EUR gross vs 126.02 EUR refunded en total).
+  Datos reales: `data/inbox/2026-09-04/orders.csv`,
+  `data/inbox/2026-09-05/refunds.json`, `data/inbox/2026-09-07/refunds.json`,
+  `data/reference/fx_rates.csv`.
+  El test falla si K-10148 no aparece como infractor en `refunded_not_exceeds_order`,
+  si `failed_records ≠ 1`, o si `refunded_not_exceeds_gross` pasa a `passed=false`.
+  Verificación: `uv run python tasks.py test -k test_quality_refund_exceeds_order` verde.
 
 ## 6. Tests de integración y oráculo
 
@@ -210,7 +241,7 @@
   Sale con código 0 solo si todos los escenarios pasan.
   Verificación: `uv run python tasks.py acceptance` → código 0.
 
-- [ ] 6.2 Test (idempotencia, pytest): fixture con inbox mínimo que incluya al
+- [x] 6.2 Test (idempotencia, pytest): fixture con inbox mínimo que incluya al
   menos un pedido y una devolución válidos. Ejecuta el pipeline dos veces sobre
   el mismo inbox en el mismo `tmp_path`. Compara los tres ficheros de salida
   (`daily_customer_metrics.csv`, `rejected.csv`, `quality_report.json`) byte a
@@ -221,7 +252,7 @@
   este test lo cubre en pytest para detectar regresiones en CI.
   Verificación: `uv run python tasks.py test -k test_pipeline_idempotent` verde.
 
-- [ ] 6.3 Ejecutar suite completa de tests y oráculo.
+- [x] 6.3 Ejecutar suite completa de tests y oráculo.
   Verificación: `uv run python tasks.py test` verde y
   `uv run python tasks.py acceptance` → código 0.
 

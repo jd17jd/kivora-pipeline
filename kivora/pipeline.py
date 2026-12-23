@@ -1,6 +1,7 @@
 """Run the whole pipeline: raw load, SQL transformations and CSV export."""
 
 import csv
+import json
 import sqlite3
 from pathlib import Path
 
@@ -9,9 +10,15 @@ from kivora import ingest
 ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = ROOT / "sql"
 
-# Executed in this order. Each script creates the tables named after it.
-SCRIPTS = ["staging.sql", "daily_sales.sql", "top_customers.sql"]
-EXPORTS = ["daily_sales", "top_customers"]
+SCRIPTS = [
+    "staging.sql",
+    "daily_sales.sql",
+    "top_customers.sql",
+    "staging_refunds.sql",
+    "daily_customer_metrics.sql",
+    "rejected.sql",
+]
+EXPORTS = ["daily_sales", "top_customers", "daily_customer_metrics", "rejected"]
 
 
 def export_table(conn, table, path):
@@ -23,6 +30,41 @@ def export_table(conn, table, path):
         writer.writerows(cursor.fetchall())
 
 
+def _write_quality_report(conn, out):
+    checks = []
+    rows = conn.execute(
+        "SELECT customer_id, SUM(gross_amount), SUM(refunded_amount), SUM(net_amount) "
+        "FROM daily_customer_metrics GROUP BY customer_id"
+    ).fetchall()
+
+    # Check 1: net_amount == gross_amount - refunded_amount (per row)
+    bad_net = conn.execute(
+        "SELECT COUNT(*) FROM daily_customer_metrics "
+        "WHERE ABS(net_amount - (gross_amount - refunded_amount)) > 0.005"
+    ).fetchone()[0]
+    checks.append({"name": "net_equals_gross_minus_refunded", "passed": bad_net == 0, "failed_records": bad_net})
+
+    # Check 2: per customer total refunded <= total gross
+    bad_refund = sum(1 for _, gross, refunded, _ in rows if refunded > gross + 0.005)
+    checks.append({"name": "refunded_not_exceeds_gross", "passed": bad_refund == 0, "failed_records": bad_refund})
+
+    # Check 3: per order total refunded EUR <= order amount EUR (D10)
+    bad_order = conn.execute(
+        "SELECT COUNT(*) FROM ("
+        "  SELECT r.order_id"
+        "  FROM stg_refunds r"
+        "  JOIN stg_orders o ON o.order_id = r.order_id"
+        "  JOIN ref_fx_rates fx ON fx.currency = o.currency"
+        "  GROUP BY r.order_id"
+        "  HAVING SUM(r.amount_eur) > ROUND(o.total_amount * CAST(fx.rate_to_eur AS REAL), 2) + 0.005"
+        ")"
+    ).fetchone()[0]
+    checks.append({"name": "refunded_not_exceeds_order", "passed": bad_order == 0, "failed_records": bad_order})
+
+    with open(out / "quality_report.json", "w", encoding="utf-8") as fh:
+        json.dump({"checks": checks}, fh, indent=2)
+
+
 def run(inbox, reference, out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -32,14 +74,16 @@ def run(inbox, reference, out):
     conn = sqlite3.connect(database)
     try:
         days = ingest.load_inbox(conn, inbox)
+        ingest.load_refunds(conn, inbox)
         ingest.load_reference(conn, reference)
         for script in SCRIPTS:
             conn.executescript((SQL_DIR / script).read_text(encoding="utf-8"))
         for table in EXPORTS:
             export_table(conn, table, out / f"{table}.csv")
+        _write_quality_report(conn, out)
         orders = conn.execute("SELECT COUNT(*) FROM stg_orders").fetchone()[0]
     finally:
         conn.close()
     print(f"Días procesados: {len(days)} ({days[0]} .. {days[-1]})" if days else "Sin días.")
     print(f"Pedidos en staging: {orders}")
-    print(f"Salida en {out}/: " + ", ".join(f"{t}.csv" for t in EXPORTS))
+    print(f"Salida en {out}/: " + ", ".join(f"{t}.csv" for t in EXPORTS) + ", quality_report.json")

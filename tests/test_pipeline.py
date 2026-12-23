@@ -1,8 +1,12 @@
 """Tests of the daily sales pipeline."""
 
 import csv
+import json
 import re
+import sqlite3
 from pathlib import Path
+
+import pytest
 
 from kivora.pipeline import run
 
@@ -18,7 +22,7 @@ def read_csv(path):
 
 
 def initial_inbox(tmp_path):
-    """Copy of the first three days, so the tests do not depend on later deliveries."""
+    """Copia de los tres primeros días, para que los tests no dependan de entregas posteriores."""
     inbox = tmp_path / "inbox"
     for day in INITIAL_DAYS:
         target = inbox / day
@@ -38,18 +42,21 @@ def write_day(inbox, day, orders, payments, customers):
             writer.writerows(rows)
 
 
+# Integración (inbox real)
 def test_pipeline_generates_daily_sales(tmp_path):
     run(initial_inbox(tmp_path), REFERENCE, tmp_path / "out")
     rows = read_csv(tmp_path / "out" / "daily_sales.csv")
     assert len(rows) > 0
 
 
+# Integración (inbox real)
 def test_sales_dates_are_iso(tmp_path):
     run(initial_inbox(tmp_path), REFERENCE, tmp_path / "out")
     for row in read_csv(tmp_path / "out" / "daily_sales.csv"):
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["sales_date"])
 
 
+# Unitario (fixture)
 def test_exact_duplicate_orders_counted_once(tmp_path):
     order = {"order_id": "K-1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
              "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
@@ -63,8 +70,9 @@ def test_exact_duplicate_orders_counted_once(tmp_path):
     assert rows[0]["orders_count"] == "1"
 
 
+# Integración (inbox real)
 def test_gross_matches_source_total(tmp_path):
-    """The total in daily_sales is the total of the paid orders in the source."""
+    """El total de daily_sales es el total de los pedidos pagados en el origen."""
     inbox = initial_inbox(tmp_path)
     run(inbox, REFERENCE, tmp_path / "out")
     paid = {p["order_id"] for day in INITIAL_DAYS
@@ -73,3 +81,471 @@ def test_gross_matches_source_total(tmp_path):
     expected = sum(float(o[6]) for o in orders if o[0] in paid and o[4] != "cancelled")
     total = sum(float(r["gross_amount"]) for r in read_csv(tmp_path / "out" / "daily_sales.csv"))
     assert round(total, 2) == round(expected, 2)
+
+
+# ---------------------------------------------------------------------------
+# Helpers for new tests
+# ---------------------------------------------------------------------------
+
+ALL_DAYS = [f"2026-09-0{i}" for i in range(1, 8)]
+
+
+def full_inbox(tmp_path):
+    """Copia de los 7 días en tmp_path/inbox."""
+    inbox = tmp_path / "inbox"
+    for day in ALL_DAYS:
+        src = INBOX / day
+        if not src.exists():
+            continue
+        dst = inbox / day
+        dst.mkdir(parents=True)
+        for f in src.iterdir():
+            (dst / f.name).write_bytes(f.read_bytes())
+    return inbox
+
+
+def write_refunds(inbox, day, refunds):
+    folder = inbox / day
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "refunds.json").write_text(json.dumps(refunds), encoding="utf-8")
+
+
+def run_full(tmp_path):
+    inbox = full_inbox(tmp_path)
+    run(inbox, REFERENCE, tmp_path / "out")
+    return tmp_path / "out"
+
+
+def metrics(out):
+    return read_csv(out / "daily_customer_metrics.csv")
+
+
+def find_row(rows, metric_date, customer_id):
+    return next((r for r in rows if r["metric_date"] == metric_date and r["customer_id"] == customer_id), None)
+
+
+# ---------------------------------------------------------------------------
+# Section 1 tests
+# ---------------------------------------------------------------------------
+
+# Integración (inbox real)
+def test_load_refunds(tmp_path):
+    """raw_refunds se puebla con la deduplicación correcta (R-1006 aparece una sola vez)."""
+    out = run_full(tmp_path)
+    db = sqlite3.connect(out / "warehouse.db")
+    total = db.execute("SELECT COUNT(*) FROM raw_refunds").fetchone()[0]
+    r1006 = db.execute("SELECT COUNT(*) FROM raw_refunds WHERE refund_id='R-1006'").fetchone()[0]
+    db.close()
+    assert total >= 31, f"expected >=31 raw_refunds, got {total}"
+    assert r1006 == 1, f"R-1006 should appear exactly once, got {r1006}"
+
+
+# Unitario (fixture)
+def test_missing_refunds_file(tmp_path):
+    """Un día sin refunds.json no provoca error ni filas espurias."""
+    order = {"order_id": "K-X1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "10.00"}
+    payment = {"payment_id": "P-X1", "order_id": "K-X1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "10.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    # No refunds.json written
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = metrics(tmp_path / "out")
+    assert len(rows) == 1
+    assert rows[0]["refunds_count"] == "0"
+
+
+# ---------------------------------------------------------------------------
+# Section 2 tests
+# ---------------------------------------------------------------------------
+
+# Integración (inbox real)
+def test_staging_refunds(tmp_path):
+    """stg_refunds convierte los importes a EUR mediante ref_fx_rates."""
+    out = run_full(tmp_path)
+    db = sqlite3.connect(out / "warehouse.db")
+    # R-1017: GBP 33.62 × 1.17 = 39.34
+    row = db.execute("SELECT amount_eur FROM stg_refunds WHERE refund_id='R-1017'").fetchone()
+    db.close()
+    assert row is not None, "R-1017 no está en stg_refunds"
+    assert abs(row[0] - 39.34) < 0.005, f"R-1017 esperaba 39.34 EUR, fue {row[0]}"
+
+
+# Unitario (fixture)
+def test_staging_rejected(tmp_path):
+    """Tres casos de rechazo: order_id inexistente, moneda desconocida, importe nulo."""
+    order = {"order_id": "K-R1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "50.00"}
+    payment = {"payment_id": "P-R1", "order_id": "K-R1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "50.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    write_refunds(tmp_path / "inbox", "2026-09-01", [
+        {"refund_id": "R-BAD1", "order_id": "K-NOTEXIST", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": 10.0, "currency": "EUR"},
+        {"refund_id": "R-BAD2", "order_id": "K-R1", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": 5.0, "currency": "XYZ"},
+        {"refund_id": "R-BAD3", "order_id": "K-R1", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": None, "currency": "EUR"},
+    ])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rejected = read_csv(tmp_path / "out" / "rejected.csv")
+    ids = {r["record_id"] for r in rejected}
+    assert "R-BAD1" in ids, "R-BAD1 (order_id inexistente) debe rechazarse"
+    assert "R-BAD2" in ids, "R-BAD2 (moneda desconocida) debe rechazarse"
+    assert "R-BAD3" in ids, "R-BAD3 (importe nulo) debe rechazarse"
+
+
+# ---------------------------------------------------------------------------
+# Section 3 tests
+# ---------------------------------------------------------------------------
+
+# Integración (inbox real)
+def test_daily_customer_metrics(tmp_path):
+    """C011 el 2026-09-04: orders_count=1, gross=49.04, refunded=20.00, net=29.04."""
+    out = run_full(tmp_path)
+    row = find_row(metrics(out), "2026-09-04", "C011")
+    assert row is not None
+    assert row["orders_count"] == "1"
+    assert row["gross_amount"] == "49.04"
+    assert row["refunded_amount"] == "20.00"
+    assert row["net_amount"] == "29.04"
+    assert row["refunds_count"] == "1"
+
+
+# Integración (inbox real)
+def test_refund_date_attribution(tmp_path):
+    """R-1001 (refunded_at=2026-09-04) debe atribuirse al 2026-09-04, no al 2026-09-03 (fecha del pedido)."""
+    out = run_full(tmp_path)
+    m = metrics(out)
+    row_04 = find_row(m, "2026-09-04", "C011")
+    row_03 = find_row(m, "2026-09-03", "C011")
+    # R-1001 debe caer en el día del evento (09-04). C011 solo tiene R-1001 ese día,
+    # así que el importe devuelto es exactamente 20.00 EUR y hay 1 devolución.
+    assert row_04 is not None, "C011 debe tener fila el 2026-09-04"
+    assert float(row_04["refunded_amount"]) == pytest.approx(20.00, abs=0.005), \
+        f"refunded_amount de C011 el 2026-09-04 debe ser 20.00 (R-1001); fue {row_04['refunded_amount']}"
+    assert row_04["refunds_count"] == "1", \
+        f"C011 el 2026-09-04 debe tener refunds_count=1; fue {row_04['refunds_count']}"
+    # C011 compró el 09-03 (K-10036 + K-10068), así que la fila existe sí o sí;
+    # su refunded_amount debe ser 0 porque R-1001 ocurrió el 09-04, no ese día.
+    assert row_03 is not None, "C011 debe tener fila el 2026-09-03 (compró K-10036 + K-10068)"
+    assert float(row_03["refunded_amount"]) == 0.00, \
+        "refunded_amount de C011 el 2026-09-03 debe ser 0 (R-1001 ocurrió el 09-04)"
+
+
+# Integración (inbox real)
+def test_multi_refunds_no_join_multiplication(tmp_path):
+    """K-10068 (2 devoluciones) no debe multiplicar los pedidos de C011 el 2026-09-03.
+    C011 tiene 2 pedidos ese día (K-10036 + K-10068); orders_count debe ser exactamente 2,
+    no 4 (lo que ocurriría si el join con 2 devoluciones duplicara las filas)."""
+    out = run_full(tmp_path)
+    m = metrics(out)
+    row_03 = find_row(m, "2026-09-03", "C011")
+    assert row_03 is not None
+    assert row_03["orders_count"] == "2", \
+        f"C011 el 09-03 debe tener 2 pedidos (K-10036 + K-10068); fue {row_03['orders_count']}"
+    # gross = 166.71 + 89.90 = 256.61 EUR; si el join multiplicara, sería 513.22
+    assert float(row_03["gross_amount"]) == pytest.approx(256.61, abs=0.005), \
+        f"gross_amount debe ser 256.61 (no duplicado); fue {row_03['gross_amount']}"
+
+
+# Integración (inbox real)
+def test_cross_day_order_dedup(tmp_path):
+    """K-10060 aparece en las carpetas 09-02 y 09-03 con created_at=09-02;
+    tras deduplicar debe contarse una sola vez, atribuido a su fecha de pedido (09-02),
+    y NO debe crear una segunda fila para C021 el 09-03."""
+    out = run_full(tmp_path)
+    m = metrics(out)
+    row_c021_02 = find_row(m, "2026-09-02", "C021")
+    row_c021_03 = find_row(m, "2026-09-03", "C021")
+    assert row_c021_02 is not None, "C021 debe tener fila el 2026-09-02 (K-10060)"
+    # K-10060 GBP 67.25 × 1.17 = 78.68, contado una sola vez
+    assert float(row_c021_02["gross_amount"]) == pytest.approx(78.68, abs=0.005), \
+        f"K-10060 debe aparecer una vez con gross 78.68; fue {row_c021_02['gross_amount']}"
+    # C021 no tiene pedido (created_at) ni refund el 09-03: la fila NO debe existir.
+    # Si el dedup fallara y K-10060 se re-contara en su carpeta del 09-03, aparecería.
+    assert row_c021_03 is None, \
+        f"C021 NO debe tener fila el 2026-09-03 (K-10060 pertenece al 09-02); fue {row_c021_03}"
+
+
+# Integración (inbox real)
+def test_cancelled_order_excluded(tmp_path):
+    """K-10149 (C014) está confirmed el 09-04 y cancelled el 09-05.
+    Tras deduplicar por el updated_at más reciente solo sobrevive la versión cancelled,
+    así que NO debe contar en orders_count ni gross_amount de C014 el 09-04."""
+    out = run_full(tmp_path)
+    db = sqlite3.connect(out / "warehouse.db")
+    # Tras el fix: stg_orders conserva solo la última versión (cancelled)
+    rows = db.execute("SELECT status FROM stg_orders WHERE order_id='K-10149'").fetchall()
+    db.close()
+    statuses = {r[0] for r in rows}
+    assert statuses == {"cancelled"}, \
+        f"K-10149 debe tener solo estado 'cancelled' tras deduplicar; fue {statuses}"
+    # C014 el 09-04 tiene K-10082 (23.74) + K-10087 (220.45) = 244.19 EUR confirmados.
+    # K-10149 (75.00, cancelado) NO debe sumar ni contar.
+    m = metrics(out)
+    c014_04 = find_row(m, "2026-09-04", "C014")
+    assert c014_04 is not None, "C014 debe tener fila el 2026-09-04 (K-10082 + K-10087)"
+    assert c014_04["orders_count"] == "2", \
+        f"C014 el 09-04 debe contar 2 pedidos confirmados (no K-10149); fue {c014_04['orders_count']}"
+    assert float(c014_04["gross_amount"]) == pytest.approx(244.19, abs=0.005), \
+        f"gross debe ser 244.19 (K-10149 excluido); fue {c014_04['gross_amount']}"
+
+
+# Integración (inbox real)
+def test_refund_currency_conversion(tmp_path):
+    """R-1017 (GBP 33.62 × 1.17 = 39.34) y R-1004 (USD 60.00 × 0.92 = 55.20) convertidas correctamente."""
+    out = run_full(tmp_path)
+    m = metrics(out)
+    # R-1017: C021, refunded_at 2026-09-04
+    row_r1017 = find_row(m, "2026-09-04", "C021")
+    assert row_r1017 is not None
+    assert float(row_r1017["refunded_amount"]) == pytest.approx(39.34, abs=0.005), \
+        f"R-1017 debe ser 39.34 EUR, fue {row_r1017['refunded_amount']}"
+    # R-1004: cliente de K-10148. Se obtiene de la base de datos
+    db = sqlite3.connect(out / "warehouse.db")
+    cid = db.execute("SELECT customer_id FROM stg_orders WHERE order_id='K-10148'").fetchone()[0]
+    db.close()
+    row_r1004 = find_row(m, "2026-09-05", cid)
+    assert row_r1004 is not None
+    assert float(row_r1004["refunded_amount"]) == pytest.approx(55.20, abs=0.005), \
+        f"R-1004 debe ser 55.20 EUR, fue {row_r1004['refunded_amount']}"
+
+
+# Unitario (fixture)
+def test_unknown_country(tmp_path):
+    """Un cliente que no está en customers.csv obtiene country=UNKNOWN."""
+    order = {"order_id": "K-UNK1", "customer_id": "C999", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "85.00"}
+    payment = {"payment_id": "P-UNK1", "order_id": "K-UNK1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "85.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    row = find_row(metrics(tmp_path / "out"), "2026-09-01", "C999")
+    assert row is not None, "debe existir fila para el cliente desconocido"
+    assert row["country"] == "UNKNOWN", f"esperaba UNKNOWN, fue {row['country']}"
+
+
+# Unitario (fixture)
+def test_last_purchase_date_global(tmp_path):
+    """Día de solo-devolución: last_purchase_date muestra la compra previa, no NULL."""
+    # Día A: pedido
+    order_a = {"order_id": "K-LPD1", "customer_id": "C77", "created_at": "2026-09-01T10:00:00Z",
+               "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+               "total_amount": "50.00"}
+    pay_a = {"payment_id": "P-LPD1", "order_id": "K-LPD1", "paid_at": "2026-09-01T10:01:00Z",
+             "method": "card", "status": "captured", "amount": "50.00"}
+    cust = {"customer_id": "C77", "name": "Test", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order_a], [pay_a], [cust])
+    # Día B: solo devolución (sin pedido para C77)
+    order_b = {"order_id": "K-LPD2", "customer_id": "C88", "created_at": "2026-09-02T10:00:00Z",
+               "updated_at": "2026-09-02T10:00:00Z", "status": "confirmed", "currency": "EUR",
+               "total_amount": "10.00"}
+    pay_b = {"payment_id": "P-LPD2", "order_id": "K-LPD2", "paid_at": "2026-09-02T10:01:00Z",
+             "method": "card", "status": "captured", "amount": "10.00"}
+    cust2 = {"customer_id": "C88", "name": "Other", "country": "FR", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-02", [order_b], [pay_b], [cust2])
+    write_refunds(tmp_path / "inbox", "2026-09-02", [
+        {"refund_id": "R-LPD1", "order_id": "K-LPD1", "refunded_at": "2026-09-02T11:00:00Z",
+         "amount": 10.0, "currency": "EUR"}
+    ])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    row = find_row(metrics(tmp_path / "out"), "2026-09-02", "C77")
+    assert row is not None, "debe existir la fila de solo-devolución de C77 el día B"
+    assert row["orders_count"] == "0", "orders_count debe ser 0 en un día de solo-devolución"
+    assert row["last_purchase_date"] == "2026-09-01", \
+        f"last_purchase_date debe ser 2026-09-01 (compra previa), fue {row['last_purchase_date']}"
+
+
+# Integración (inbox real)
+def test_rounding_consistency(tmp_path):
+    """K-10060/R-1017: net_amount = gross_amount - refunded_amount con coherencia a 2 decimales."""
+    out = run_full(tmp_path)
+    row = find_row(metrics(out), "2026-09-04", "C021")
+    assert row is not None
+    gross = float(row["gross_amount"])
+    refunded = float(row["refunded_amount"])
+    net = float(row["net_amount"])
+    assert abs(net - round(gross - refunded, 2)) < 0.001, \
+        f"net_amount {net} != gross {gross} - refunded {refunded}"
+    # R-1017 en concreto: GBP 33.62 × 1.17 = 39.34
+    assert refunded == pytest.approx(39.34, abs=0.005)
+
+
+# Integración (inbox real)
+def test_negative_net_amount(tmp_path):
+    """C030 el 2026-09-06: orders_count=0, gross=0.00, net=-72.62 (R-1027, comportamiento aceptado)."""
+    out = run_full(tmp_path)
+    row = find_row(metrics(out), "2026-09-06", "C030")
+    assert row is not None, "debe existir la fila (2026-09-06, C030)"
+    assert row["orders_count"] == "0", "orders_count debe ser 0 (día de solo-devolución)"
+    assert row["gross_amount"] == "0.00", f"gross_amount debe ser 0.00, fue {row['gross_amount']}"
+    assert float(row["net_amount"]) == pytest.approx(-72.62, abs=0.005), \
+        f"net_amount debe ser -72.62, fue {row['net_amount']}"
+
+
+# ---------------------------------------------------------------------------
+# Section 4 tests
+# ---------------------------------------------------------------------------
+
+# Integración (inbox real)
+def test_output_format(tmp_path):
+    """Las fechas deben ser AAAA-MM-DD y los importes usar punto decimal con 2 decimales."""
+    out = run_full(tmp_path)
+    for row in metrics(out):
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["metric_date"]), \
+            f"error de formato en metric_date: {row['metric_date']}"
+        if row["last_purchase_date"]:
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["last_purchase_date"]), \
+                f"error de formato en last_purchase_date: {row['last_purchase_date']}"
+        for col in ("gross_amount", "refunded_amount", "net_amount"):
+            assert re.fullmatch(r"-?\d+\.\d{2}", row[col]), \
+                f"error de formato en {col} de la fila {row['metric_date']}/{row['customer_id']}: {row[col]}"
+
+
+# Unitario (fixture)
+def test_rejected_header_only(tmp_path):
+    """Cuando no hay devoluciones, rejected.csv debe tener solo la fila de cabecera."""
+    order = {"order_id": "K-NH1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "10.00"}
+    payment = {"payment_id": "P-NH1", "order_id": "K-NH1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "10.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    path = tmp_path / "out" / "rejected.csv"
+    assert path.exists(), "rejected.csv debe crearse siempre"
+    rows = read_csv(path)
+    assert rows == [], f"rejected.csv no debe tener filas de datos, se encontraron {len(rows)}"
+    # Verificar también que la cabecera es correcta
+    header = path.read_text(encoding="utf-8").splitlines()[0]
+    assert header == "source,record_id,reason", f"cabecera incorrecta: {header}"
+
+
+# ---------------------------------------------------------------------------
+# Section 5 tests
+# ---------------------------------------------------------------------------
+
+# Unitario (fixture)
+def test_quality_report(tmp_path):
+    """quality_report.json tiene exactamente 3 controles; los dos primeros pasan con datos limpios."""
+    order = {"order_id": "K-QR1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "50.00"}
+    payment = {"payment_id": "P-QR1", "order_id": "K-QR1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "50.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    write_refunds(tmp_path / "inbox", "2026-09-01", [
+        {"refund_id": "R-QR1", "order_id": "K-QR1", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": 10.0, "currency": "EUR"},  # 10 <= 50, todos los controles pasan
+    ])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    report = json.loads((tmp_path / "out" / "quality_report.json").read_text(encoding="utf-8"))
+    assert len(report["checks"]) == 3, f"se esperaban 3 controles, hubo {len(report['checks'])}"
+    for check in report["checks"]:
+        assert check["passed"] is True, f"el control {check['name']} debe pasar con datos limpios"
+        assert check["failed_records"] == 0
+
+
+# Unitario (fixture)
+def test_quality_report_fail(tmp_path):
+    """refunded_not_exceeds_gross falla cuando el total devuelto > total comprado de un cliente."""
+    order = {"order_id": "K-QF1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "10.00"}
+    payment = {"payment_id": "P-QF1", "order_id": "K-QF1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "10.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    write_refunds(tmp_path / "inbox", "2026-09-01", [
+        {"refund_id": "R-QF1", "order_id": "K-QF1", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": 20.0, "currency": "EUR"},  # devolución > comprado
+    ])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    report = json.loads((tmp_path / "out" / "quality_report.json").read_text(encoding="utf-8"))
+    check = next(c for c in report["checks"] if c["name"] == "refunded_not_exceeds_gross")
+    assert check["passed"] is False, "refunded_not_exceeds_gross debe fallar cuando la devolución > lo comprado"
+
+
+# ---------------------------------------------------------------------------
+# Section 6 tests
+# ---------------------------------------------------------------------------
+
+# Unitario (fixture)
+def test_pipeline_idempotent(tmp_path):
+    """Ejecutar el pipeline dos veces produce salidas idénticas byte a byte en los 3 ficheros nuevos."""
+    order = {"order_id": "K-ID1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "50.00"}
+    payment = {"payment_id": "P-ID1", "order_id": "K-ID1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "50.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    inbox = tmp_path / "inbox"
+    write_day(inbox, "2026-09-01", [order], [payment], [customer])
+    write_refunds(inbox, "2026-09-01", [
+        {"refund_id": "R-ID1", "order_id": "K-ID1", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": 10.0, "currency": "EUR"}
+    ])
+    out = tmp_path / "out"
+    run(inbox, REFERENCE, out)
+    files = {f: (out / f).read_text(encoding="utf-8")
+             for f in ("daily_customer_metrics.csv", "rejected.csv", "quality_report.json")}
+    run(inbox, REFERENCE, out)
+    for name, content in files.items():
+        assert (out / name).read_text(encoding="utf-8") == content, \
+            f"{name} difiere tras la segunda ejecución"
+
+
+# Integración (inbox real)
+def test_refund_on_cancelled_order(tmp_path):
+    """D9: R-1005 (K-10149, cancelled) debe estar en rejected.csv con la razón
+    correcta y NO debe generar ningún refunded_amount para C014 el 2026-09-05."""
+    out = run_full(tmp_path)
+    rejected = read_csv(out / "rejected.csv")
+    # R-1005 rechazada con la razón de 'pedido no confirmado'
+    r1005 = [r for r in rejected if r["record_id"] == "R-1005"]
+    assert r1005, "R-1005 debe aparecer en rejected.csv"
+    assert r1005[0]["reason"] == "order not confirmed: K-10149 (status=cancelled)", \
+        f"razón incorrecta: {r1005[0]['reason']}"
+    # R-1003 mantiene su razón distinta (pedido inexistente)
+    r1003 = [r for r in rejected if r["record_id"] == "R-1003"]
+    assert r1003, "R-1003 debe seguir apareciendo en rejected.csv"
+    assert r1003[0]["reason"] == "order not found: K-19999", \
+        f"la razón de R-1003 cambió: {r1003[0]['reason']}"
+    # C014 el 09-05 no tiene pedido confirmado ni refund válido: la fila NO debe existir.
+    # Si R-1005 se colara, aparecería con refunded_amount=75.
+    m = metrics(out)
+    c014_05 = find_row(m, "2026-09-05", "C014")
+    assert c014_05 is None, \
+        f"C014 NO debe tener fila el 2026-09-05 (R-1005 rechazada); fue {c014_05}"
+
+
+# Integración (inbox real)
+def test_quality_refund_exceeds_order(tmp_path):
+    """D10: las devoluciones de K-10148 (R-1004 55.20 + R-1009 46.00 = 101.20 EUR) superan
+    el importe de su pedido (100 USD × 0.92 = 92.00 EUR). refunded_not_exceeds_order
+    debe ser passed=False con failed_records=1. El control por cliente de C022
+    debe seguir passed=True (466.95 EUR comprado vs 126.02 EUR devuelto en total)."""
+    out = run_full(tmp_path)
+    report = json.loads((out / "quality_report.json").read_text())
+    checks = {c["name"]: c for c in report["checks"]}
+    # El control por pedido debe marcar exactamente 1 violación
+    per_order = checks.get("refunded_not_exceeds_order")
+    assert per_order is not None, "falta el control refunded_not_exceeds_order en el informe"
+    assert per_order["passed"] is False, \
+        "refunded_not_exceeds_order debe ser passed=False (K-10148 incumple)"
+    assert per_order["failed_records"] == 1, \
+        f"se esperaba 1 pedido incumplidor (K-10148), hubo {per_order['failed_records']}"
+    # El control por cliente debe seguir pasando (C022 comprado 466.95 >> 126.02 devuelto)
+    per_customer = checks.get("refunded_not_exceeds_gross")
+    assert per_customer is not None
+    assert per_customer["passed"] is True, \
+        "refunded_not_exceeds_gross (por cliente) debe seguir passed=True"
