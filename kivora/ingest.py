@@ -48,9 +48,13 @@ def load_refunds(conn, inbox):
             if rid in seen:
                 continue
             seen.add(rid)
+            # El importe viene en `refund_amount` (formato nuevo, desde 2026-09-08)
+            # o en `amount` (formato antiguo); se normaliza a la columna `amount`.
+            # El campo `reason` del formato nuevo se ignora.
+            amount = r.get("refund_amount", r.get("amount"))
             conn.execute(
                 "INSERT INTO raw_refunds VALUES (?, ?, ?, ?, ?, ?)",
-                [rid, r["order_id"], r["refunded_at"], r["amount"], r["currency"], day.name],
+                [rid, r["order_id"], r["refunded_at"], amount, r["currency"], day.name],
             )
     conn.commit()
 

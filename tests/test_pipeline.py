@@ -728,3 +728,27 @@ def test_new_format_reason_ignored(tmp_path):
         columns = csv.DictReader(fh).fieldnames
     assert "reason" not in columns, \
         f"'reason' no debe aparecer en daily_customer_metrics.csv; columnas: {columns}"
+
+
+# Integración (inbox real)
+def test_both_formats_coexist_old_figures_unchanged(tmp_path):
+    """Escenario "Conviven ambos formatos": con el inbox completo (días 01–07 en
+    formato `amount` y 08–10 en `refund_amount`), las cifras de los días en formato
+    antiguo son idénticas a las que produce la suite sobre 01–07 aisladamente:
+    R-1017 sigue siendo 39.34 EUR en stg_refunds (cf. test_staging_refunds) y C011
+    el 2026-09-04 sigue teniendo refunded_amount 20.00 EUR (cf.
+    test_refund_date_attribution). Falla si incluir los días nuevos altera las
+    cifras antiguas."""
+    inbox = all_days_inbox(tmp_path)
+    out = tmp_path / "out"
+    run(inbox, REFERENCE, out)
+    db = sqlite3.connect(out / "warehouse.db")
+    r1017 = db.execute("SELECT amount_eur FROM stg_refunds WHERE refund_id='R-1017'").fetchone()
+    db.close()
+    assert r1017 is not None, "R-1017 (formato antiguo) debería seguir en stg_refunds"
+    assert r1017[0] == pytest.approx(39.34, abs=0.005), \
+        f"R-1017 esperaba 39.34 EUR con ambos formatos, fue {r1017[0]}"
+    row = find_row(metrics(out), "2026-09-04", "C011")
+    assert row is not None, "falta la fila (2026-09-04, C011) con el inbox completo"
+    assert float(row["refunded_amount"]) == pytest.approx(20.00, abs=0.005), \
+        f"C011 el 2026-09-04 esperaba 20.00 EUR devueltos, fue {row['refunded_amount']}"
