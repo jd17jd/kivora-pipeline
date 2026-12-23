@@ -52,7 +52,7 @@ SELECT
        AND o2.currency IN (SELECT currency FROM ref_fx_rates)
        AND madrid_date(o2.created_at) <= d.metric_date)                                  AS last_purchase_date
 FROM all_days d
-LEFT JOIN (SELECT customer_id, MIN(country) AS country FROM stg_customers GROUP BY customer_id) c
+LEFT JOIN (SELECT customer_id, MIN(NULLIF(country, '')) AS country FROM stg_customers GROUP BY customer_id) c
        ON c.customer_id = d.customer_id
 LEFT JOIN order_agg oa     ON oa.metric_date = d.metric_date AND oa.customer_id = d.customer_id
 LEFT JOIN refund_agg ra    ON ra.metric_date = d.metric_date AND ra.customer_id = d.customer_id

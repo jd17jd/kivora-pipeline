@@ -23,6 +23,7 @@ realizada por un revisor independiente de la sesión que escribió el código.
 | 9 | `export_table` interpola el nombre de tabla en el SQL (`f"SELECT * FROM {table}"`). | `kivora/pipeline.py:25` | Revisor independiente | Baja | Rechazado | Los nombres vienen de una constante fija (`EXPORTS`); no hay entrada externa ni riesgo real de inyección. |
 | 10 | `daily_sales`/`top_customers` unían con `stg_payments`, duplicando pedidos con más de un pago `captured` (3 casos reales) en `orders_count` y `gross_amount`. | `sql/daily_sales.sql`, `sql/top_customers.sql` | Autor, al implementar 1-7 | Media | Aceptado | El contrato (`daily_sales.md:27`) dice que cada venta cuenta una sola vez. Resuelto sustituyendo el `JOIN` por `EXISTS (... status='captured')`. |
 | 11 | `daily_customer_metrics` calcula `metric_date` y `last_purchase_date` con `DATE(created_at)`/`DATE(refunded_at)` (fecha UTC), igual que el bug 3 de `daily_sales`, en lugar de `Europe/Madrid`. | `sql/daily_customer_metrics.sql:8,13,19,26,30,36,47,52` | Autor, al implementar 1-7 | Media | Aceptado | KIV-101 no especifica zona horaria, pero se unifica con el "día" peninsular de `daily_sales` por coherencia. Resuelto reutilizando `madrid_date` en los seis puntos; nuevo test `test_metric_date_uses_madrid_timezone` y tests de KIV-101 siguen en verde. |
+| 12 | `daily_customer_metrics` dejaba el `country` vacío (`''`) de los clientes no informados (4 casos reales) en vez de `UNKNOWN`, mientras `daily_sales` sí los mapea. | `sql/daily_customer_metrics.sql:55` | Autor, al implementar 11 | Baja | Aceptado | Mismo criterio que el hallazgo 4. Unificado con `MIN(NULLIF(country, ''))` + `COALESCE(..., 'UNKNOWN')`; nuevo test `test_metrics_empty_country_is_unknown`. |
 
 ## Resumen
 
@@ -46,8 +47,10 @@ Se aceptan y **aplican** los hallazgos 1–7 (más el 10, detectado al implement
   en vez de `JOIN stg_payments` (10).
 - `daily_customer_metrics` usa también `madrid_date` para `metric_date` y
   `last_purchase_date`, por coherencia con `daily_sales` (11).
+- `country` vacío → `UNKNOWN` también en `daily_customer_metrics`, unificando el
+  criterio del hallazgo 4 (12).
 
 Se rechazan 8 y 9 por quedar fuera del alcance y no afectar a las salidas.
 
-**Verificación:** `uv run python tasks.py test` → 39 pasan; `check` sin errores;
+**Verificación:** `uv run python tasks.py test` → 40 pasan; `check` sin errores;
 salida idempotente entre ejecuciones.

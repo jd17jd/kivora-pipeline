@@ -220,6 +220,23 @@ def test_metric_date_uses_madrid_timezone(tmp_path):
     assert rows[0]["last_purchase_date"] == "2026-09-02"
 
 
+# Unitario (fixture)
+def test_metrics_empty_country_is_unknown(tmp_path):
+    """daily_customer_metrics: un cliente con el país vacío sale como UNKNOWN,
+    coherente con daily_sales (país no informado → UNKNOWN)."""
+    order = {"order_id": "K-MUC1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
+             "currency": "EUR", "total_amount": "25.00"}
+    payment = {"payment_id": "P-MUC1", "order_id": "K-MUC1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "25.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = read_csv(tmp_path / "out" / "daily_customer_metrics.csv")
+    assert len(rows) == 1
+    assert rows[0]["country"] == "UNKNOWN"
+
+
 # ---------------------------------------------------------------------------
 # Helpers para los tests nuevos
 # ---------------------------------------------------------------------------
