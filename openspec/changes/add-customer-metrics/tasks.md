@@ -56,6 +56,35 @@
   `rejected.csv`, o si su importe suma a `refunded_amount` de C014.
   Verificación: `uv run python tasks.py test -k test_refund_on_cancelled_order` verde.
 
+- [x] 2.6 Test (D10 — devolución con importe negativo): fixture mínimo (no hay
+  caso real en `data/inbox/`). Un refund `R-NEG` con `amount = -5.00` sobre un
+  pedido confirmado válido.
+  - `rejected.csv` contiene R-NEG con `reason = 'invalid amount: negative'`.
+  - No aparece ninguna fila en `daily_customer_metrics.csv` con ese importe.
+  El test falla si R-NEG no aparece en `rejected.csv`, si aparece con otra
+  reason, o si su importe suma a `refunded_amount`.
+  Verificación: `uv run python tasks.py test -k test_negative_amount_rejected` verde.
+
+- [x] 2.7 Test (D11 — devolución anterior al pedido): fixture mínimo (no hay
+  caso real en `data/inbox/`). Pedido con `created_at = 2026-09-03`, refund
+  `R-EARLY` con `refunded_at = 2026-09-02T10:00:00Z` (un día antes).
+  - `rejected.csv` contiene R-EARLY con `reason = 'refund before order: <id>'`.
+  - No aparece ninguna fila en `daily_customer_metrics.csv` con ese importe.
+  El test falla si R-EARLY no aparece en `rejected.csv`, si aparece con otra
+  reason, o si su importe suma a `refunded_amount`.
+  Verificación: `uv run python tasks.py test -k test_refund_before_order_rejected` verde.
+
+- [x] 2.8 Test (D12 — devolución con fecha futura): fixture mínimo (no hay
+  caso real en `data/inbox/`). Un inbox de un solo día (`2026-09-01`) con un
+  pedido confirmado. La fecha de proceso es `2026-09-01` (MAX created_at).
+  Refund `R-FUTURE` con `refunded_at = 2026-09-02T10:00:00Z` (un día después).
+  - `rejected.csv` contiene R-FUTURE con `reason = 'refund date in the future:
+    <id>'`.
+  - No aparece ninguna fila en `daily_customer_metrics.csv` con ese importe.
+  El test falla si R-FUTURE no aparece en `rejected.csv`, si aparece con otra
+  reason, o si su importe suma a `refunded_amount`.
+  Verificación: `uv run python tasks.py test -k test_refund_future_date_rejected` verde.
+
 ## 3. Tabla `daily_customer_metrics`
 
 - [x] 3.1 Crear `sql/daily_customer_metrics.sql`: agrega `stg_orders` por

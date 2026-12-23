@@ -201,6 +201,90 @@ def test_staging_rejected(tmp_path):
     assert "R-BAD3" in ids, "R-BAD3 (importe nulo) debe rechazarse"
 
 
+# Unitario (fixture) — no hay caso real en data/inbox/
+def test_negative_amount_rejected(tmp_path):
+    """R-NEG con amount=-5.00 sobre pedido confirmado va a rejected; no suma a refunded_amount.
+    Falla si R-NEG no aparece en rejected.csv, aparece con reason incorrecta,
+    o su importe aparece en daily_customer_metrics."""
+    order = {"order_id": "K-NEG1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "50.00"}
+    payment = {"payment_id": "P-NEG1", "order_id": "K-NEG1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "50.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    write_refunds(tmp_path / "inbox", "2026-09-01", [
+        {"refund_id": "R-NEG", "order_id": "K-NEG1", "refunded_at": "2026-09-01T11:00:00Z",
+         "amount": -5.0, "currency": "EUR"},
+    ])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rejected = read_csv(tmp_path / "out" / "rejected.csv")
+    rej = {r["record_id"]: r["reason"] for r in rejected}
+    assert "R-NEG" in rej, "R-NEG (importe negativo) debe aparecer en rejected.csv"
+    assert rej["R-NEG"] == "invalid amount: negative", \
+        f"reason incorrecta: {rej['R-NEG']!r}"
+    row = find_row(metrics(tmp_path / "out"), "2026-09-01", "C1")
+    assert row is None or row["refunded_amount"] == "0.00", \
+        f"R-NEG no debe sumar a refunded_amount, fue {row['refunded_amount'] if row else 'N/A'}"
+
+
+# Unitario (fixture) — no hay caso real en data/inbox/
+def test_refund_before_order_rejected(tmp_path):
+    """R-EARLY con refunded_at anterior a created_at del pedido va a rejected.
+    Falla si no aparece en rejected.csv, aparece con reason incorrecta,
+    o su importe aparece en daily_customer_metrics."""
+    order = {"order_id": "K-EARLY1", "customer_id": "C1", "created_at": "2026-09-03T10:00:00Z",
+             "updated_at": "2026-09-03T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "50.00"}
+    payment = {"payment_id": "P-EARLY1", "order_id": "K-EARLY1", "paid_at": "2026-09-03T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "50.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-03", [order], [payment], [customer])
+    write_refunds(tmp_path / "inbox", "2026-09-03", [
+        {"refund_id": "R-EARLY", "order_id": "K-EARLY1",
+         "refunded_at": "2026-09-02T10:00:00Z",  # día anterior al pedido
+         "amount": 10.0, "currency": "EUR"},
+    ])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rejected = read_csv(tmp_path / "out" / "rejected.csv")
+    rej = {r["record_id"]: r["reason"] for r in rejected}
+    assert "R-EARLY" in rej, "R-EARLY (refunded_at < created_at) debe aparecer en rejected.csv"
+    assert rej["R-EARLY"] == "refund before order: K-EARLY1", \
+        f"reason incorrecta: {rej['R-EARLY']!r}"
+    row = find_row(metrics(tmp_path / "out"), "2026-09-02", "C1")
+    assert row is None or row["refunded_amount"] == "0.00", \
+        f"R-EARLY no debe sumar a refunded_amount, fue {row['refunded_amount'] if row else 'N/A'}"
+
+
+# Unitario (fixture) — no hay caso real en data/inbox/
+def test_refund_future_date_rejected(tmp_path):
+    """R-FUTURE con refunded_at posterior a la fecha de proceso va a rejected.
+    Fecha de proceso = MAX(_day) = 2026-09-01 (única carpeta). Refund con refunded_at = 2026-09-02.
+    Falla si no aparece en rejected.csv, aparece con reason incorrecta,
+    o su importe aparece en daily_customer_metrics."""
+    order = {"order_id": "K-FUT1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed", "currency": "EUR",
+             "total_amount": "50.00"}
+    payment = {"payment_id": "P-FUT1", "order_id": "K-FUT1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "50.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    write_refunds(tmp_path / "inbox", "2026-09-01", [
+        {"refund_id": "R-FUTURE", "order_id": "K-FUT1",
+         "refunded_at": "2026-09-02T10:00:00Z",  # posterior a MAX(created_at)=2026-09-01
+         "amount": 10.0, "currency": "EUR"},
+    ])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rejected = read_csv(tmp_path / "out" / "rejected.csv")
+    rej = {r["record_id"]: r["reason"] for r in rejected}
+    assert "R-FUTURE" in rej, "R-FUTURE (fecha futura) debe aparecer en rejected.csv"
+    assert rej["R-FUTURE"] == "refund date in the future: K-FUT1", \
+        f"reason incorrecta: {rej['R-FUTURE']!r}"
+    row = find_row(metrics(tmp_path / "out"), "2026-09-02", "C1")
+    assert row is None or row["refunded_amount"] == "0.00", \
+        f"R-FUTURE no debe sumar a refunded_amount, fue {row['refunded_amount'] if row else 'N/A'}"
+
+
 # Integración (inbox real)
 def test_refund_on_cancelled_order(tmp_path):
     """D8: R-1005 (K-10149, cancelled) debe estar en rejected.csv con la razón

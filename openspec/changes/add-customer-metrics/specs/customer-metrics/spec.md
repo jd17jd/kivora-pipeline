@@ -195,6 +195,63 @@ No suma a `refunded_amount` ni a `refunds_count`.
 
 ---
 
+### Requirement: Rechazo de devoluciones con importe negativo
+
+Una devolución con `amount < 0` SHALL rechazarse a `rejected.csv` con
+`reason = 'invalid amount: negative'`. No suma a `refunded_amount` ni a
+`refunds_count`. No hay caso real en los datos actuales (días 1–7).
+
+#### Scenario: Devolución con importe negativo (hipotético)
+
+- **WHEN** una devolución `R-XXXX` tiene `amount = -10.00`
+- **THEN** `rejected.csv` contiene:
+
+  ```
+  refunds,R-XXXX,invalid amount: negative
+  ```
+- **AND** no aparece ninguna fila en `daily_customer_metrics` con ese importe
+
+---
+
+### Requirement: Rechazo de devoluciones anteriores al pedido
+
+Una devolución cuya `DATE(refunded_at)` sea anterior a `DATE(created_at)` del
+pedido asociado SHALL rechazarse con
+`reason = 'refund before order: <order_id>'`. No hay caso real en los datos
+actuales (días 1–7).
+
+#### Scenario: Devolución anterior al pedido (hipotético)
+
+- **WHEN** el pedido `K-YYYY` tiene `created_at = 2026-09-04T10:00:00Z` y la
+  devolución `R-YYYY` tiene `refunded_at = 2026-09-03T08:00:00Z`
+- **THEN** `rejected.csv` contiene:
+
+  ```
+  refunds,R-YYYY,refund before order: K-YYYY
+  ```
+
+---
+
+### Requirement: Rechazo de devoluciones con fecha en el futuro
+
+Una devolución cuya `DATE(refunded_at)` sea posterior a la fecha de proceso
+SHALL rechazarse con `reason = 'refund date in the future: <order_id>'`. La
+fecha de proceso es `MAX(_day)`, la última carpeta de día presente en el inbox
+(determinista; no usa el reloj del sistema). No hay caso real en los datos
+actuales (días 1–7).
+
+#### Scenario: Devolución con fecha futura (hipotético)
+
+- **WHEN** la fecha de proceso (`MAX(_day)`, última carpeta del inbox) es
+  `2026-09-07` y una devolución `R-ZZZZ` tiene `refunded_at = 2026-09-10`
+- **THEN** `rejected.csv` contiene:
+
+  ```
+  refunds,R-ZZZZ,refund date in the future: <order_id>
+  ```
+
+---
+
 ### Requirement: Informe de calidad
 
 El pipeline SHALL escribir `quality_report.json` en `--out` con la estructura:

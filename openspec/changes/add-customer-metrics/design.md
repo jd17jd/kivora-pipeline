@@ -267,7 +267,68 @@ R-1004 (55.20 EUR) + R-1009 (46.00 EUR) = 101.20 EUR > 92.00 EUR.
 **Implementación:** consulta SQL agrupada por `order_id` sobre `stg_orders`
 y `stg_refunds`, con `SUM(amount_eur) > ROUND(total_amount * rate_to_eur, 2)`.
 
-### D10: Implementación en SQL + Python mínimo
+### D10: Rechazo de devoluciones con importe negativo
+
+**Decisión:** una devolución con `amount < 0` SHALL rechazarse a `rejected.csv`
+con `reason = 'invalid amount: negative'`. No suma a `refunded_amount`.
+
+**Alternativa considerada:** tratar el importe negativo como un ajuste contable
+y sumarlo (reduciría el bruto devuelto).
+
+**Motivo:** un importe devuelto negativo es un dato corrupto en el origen; no
+existe devolución legítima con importe negativo. Aceptarlo silenciosamente
+podría inflar artificialmente `gross_amount` neto. Es más seguro rechazarlo
+para que Finanzas lo revise.
+
+**Nota:** no hay ningún caso real en los datos actuales (días 1–7).
+
+---
+
+### D11: Rechazo de devoluciones con fecha anterior a la del pedido
+
+**Decisión:** una devolución cuya `DATE(refunded_at) < DATE(created_at)` del
+pedido asociado SHALL rechazarse a `rejected.csv` con
+`reason = 'refund before order: <order_id>'`.
+
+**Alternativa considerada:** aceptarla y atribuirla al día de `refunded_at`
+(puede producir filas de solo-devolución en fechas anteriores al pedido).
+
+**Motivo:** no es posible devolver un artículo antes de haberlo comprado;
+el dato indica corrupción en el sistema de origen. Una devolución anterior al
+pedido produciría `refunded_amount` en un día en que el pedido ni existía,
+lo que es incoherente para Finanzas.
+
+**Nota:** no hay ningún caso real en los datos actuales (días 1–7).
+
+---
+
+### D12: Rechazo de devoluciones con fecha en el futuro
+
+**Decisión:** una devolución cuya `DATE(refunded_at)` sea posterior a la
+**fecha de proceso** SHALL rechazarse a `rejected.csv` con
+`reason = 'refund date in the future: <order_id>'`.
+
+**Fecha de proceso:** se usa `MAX(_day)` = la última carpeta de día presente
+en el inbox (`SELECT MAX(_day) FROM raw_orders`). Es el último día del que se
+han recibido datos, calculable de forma determinista a partir del propio inbox.
+No depende de `date('now')` ni del reloj del sistema, lo que garantiza que los
+tests reproducen el mismo comportamiento independientemente del día de ejecución.
+
+**Alternativa considerada:** (a) `date('now')` de SQLite (reloj del sistema);
+(b) `MAX(DATE(created_at))` de los pedidos confirmados.
+
+**Motivo:** (a) se descarta porque el reloj del sistema haría los tests
+dependientes de la fecha de ejecución. (b) se descarta porque el último pedido
+creado puede ser anterior al último día entregado; usar `MAX(created_at)`
+marcaría como "futura" una devolución legítima fechada después del último
+pedido pero dentro del periodo recibido. `MAX(_day)` refleja el periodo
+realmente entregado y evita ese falso positivo con datos desconocidos.
+
+**Nota:** no hay ningún caso real en los datos actuales (días 1–7).
+
+---
+
+### D13: Implementación en SQL + Python mínimo
 
 **Decisión:** toda la lógica de agregación, rechazo y calidad se implementa
 en SQL (SQLite). Python solo gestiona la ingesta (lectura de JSON → INSERT)
@@ -279,23 +340,22 @@ en SQL facilita el razonamiento sobre los datos y la depuración.
 
 ## Aclaraciones sobre ambigüedades del ticket
 
-| #   | Ambigüedad                                                                   | Opciones                                                                              | Decisión                     | Motivo                                                                                                                          |
-|-----|------------------------------------------------------------------------------|---------------------------------------------------------------------------------------|------------------------------|---------------------------------------------------------------------------------------------------------------------------------|
-| A1  | ¿`metric_date` = fecha del pedido o fecha de la devolución?                  | (a) fecha del evento; (b) siempre fecha del pedido                                    | (a) fecha del evento (D1)    | Contabilidad registra por fecha de ocurrencia                                                                                   |
-| A2  | ¿Duplicados de `refund_id` → rechazo o dedup silencioso?                     | (a) silencioso; (b) a `rejected.csv`                                                  | (a) silencioso (D2)          | Son reenvíos idempotentes, no errores de negocio                                                                                |
-| A3  | ¿Devolución sin pedido → rechazada o incluida con importe 0?                 | (a) rechazada; (b) incluida                                                           | (a) rechazada (D3)           | Sin pedido no hay gross para el control de calidad                                                                              |
-| A4  | ¿Cliente sin registro en `customers.csv`?                                    | (a) `UNKNOWN`; (b) rechazar pedido                                                    | (a) `UNKNOWN` (D4)           | Importe válido; `UNKNOWN` es auditables                                                                                         |
-| A5  | ¿Moneda de conversión de la devolución: la del pedido o la de la devolución? | (a) moneda de la devolución; (b) moneda del pedido                                    | (b) moneda del pedido (D5)   | El ticket indica que `amount` viene "en la moneda del pedido"; `currency` del refund se ignora                                  |
-| A6  | ¿`last_purchase_date` = MAX del día o MAX acumulado ≤ `metric_date`?         | (a) MAX acumulado ≤ `metric_date`; (b) MAX del propio día                             | (a) MAX acumulado (D6)       | Filas de solo-devolución deben mostrar la última compra conocida                                                                |
-| A7  | ¿Cuándo redondear los importes EUR?                                          | (a) al convertir, antes de agregar; (b) solo al exportar                              | (a) al convertir (D7)        | Evita acumulación de errores de punto flotante en el control `net = gross − refunded`                                           |
-| A8  | ¿Devolución sobre pedido cancelado → rechazada o incluida?                   | (a) rechazada con razón explícita; (b) incluida (ya no hay gross pero se contabiliza) | (a) rechazada (D8)           | Sin pedido confirmado no hay gross de referencia; incluirla crearía `net_amount` negativo sin causa visible                     |
-| A9  | ¿Control `refunded_not_exceeds_gross` per-cliente o per-pedido?              | (a) cambiar a per-pedido; (b) añadir tercer check per-pedido                          | (b) añadir tercer check (D9) | Cambiar el check existente rompe su contrato; un tercer check es aditivo y expone K-10148 sin ocultar la perspectiva de cliente |
-
-### Aclaraciones extra
-| #   | Ambigüedad                                               | Opciones                               | Decisión                                    | Motivo                                                 |
-|-----|----------------------------------------------------------|----------------------------------------|---------------------------------------------|--------------------------------------------------------|
-| A10 | ¿Qué columnas adicionales puede tener `rejected.csv`?    | Mínimo `source`, `record_id`, `reason` | Añadir `day` para facilitar diagnóstico     | El ticket pide "como mínimo"; añadir ayuda a Finanzas  |
-| A11 | ¿Pedidos con `status ≠ confirmed` se incluyen o ignoran? | (a) solo confirmed; (b) todos          | (a) solo confirmed. igual que `daily_sales` | Consistencia con el pipeline existente                 |
+| #   | Ambigüedad                                                                              | Opciones                                                                              | Decisión                     | Motivo                                                                                                                          |
+|-----|-----------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------|------------------------------|---------------------------------------------------------------------------------------------------------------------------------|
+| A1  | ¿`metric_date` = fecha del pedido o fecha de la devolución?                             | (a) fecha del evento; (b) siempre fecha del pedido                                    | (a) fecha del evento (D1)    | Contabilidad registra por fecha de ocurrencia                                                                                   |
+| A2  | ¿Duplicados de `refund_id` → rechazo o dedup silencioso?                                | (a) silencioso; (b) a `rejected.csv`                                                  | (a) silencioso (D2)          | Son reenvíos idempotentes, no errores de negocio                                                                                |
+| A3  | ¿Devolución sin pedido → rechazada o incluida con importe 0?                            | (a) rechazada; (b) incluida                                                           | (a) rechazada (D3)           | Sin pedido no hay gross para el control de calidad                                                                              |
+| A4  | ¿Cliente sin registro en `customers.csv`?                                               | (a) `UNKNOWN`; (b) rechazar pedido                                                    | (a) `UNKNOWN` (D4)           | Importe válido; `UNKNOWN` es auditable                                                                                          |
+| A5  | ¿Moneda de conversión de la devolución: la del pedido o la de la devolución?            | (a) moneda de la devolución; (b) moneda del pedido                                    | (b) moneda del pedido (D5)   | El ticket indica que `amount` viene "en la moneda del pedido"; `currency` del refund se ignora                                  |
+| A6  | ¿`last_purchase_date` = MAX del día o MAX acumulado ≤ `metric_date`?                    | (a) MAX acumulado ≤ `metric_date`; (b) MAX del propio día                             | (a) MAX acumulado (D6)       | Filas de solo-devolución deben mostrar la última compra conocida                                                                |
+| A7  | ¿Cuándo redondear los importes EUR?                                                     | (a) al convertir, antes de agregar; (b) solo al exportar                              | (a) al convertir (D7)        | Evita acumulación de errores de punto flotante en el control `net = gross − refunded`                                           |
+| A8  | ¿Devolución sobre pedido cancelado → rechazada o incluida?                              | (a) rechazada con razón explícita; (b) incluida (ya no hay gross pero se contabiliza) | (a) rechazada (D8)           | Sin pedido confirmado no hay gross de referencia; incluirla crearía `net_amount` negativo sin causa visible                     |
+| A9  | ¿Control `refunded_not_exceeds_gross` per-cliente o per-pedido?                         | (a) cambiar a per-pedido; (b) añadir tercer check per-pedido                          | (b) añadir tercer check (D9) | Cambiar el check existente rompe su contrato; un tercer check es aditivo y expone K-10148 sin ocultar la perspectiva de cliente |
+| A10 | ¿Devolución con `amount < 0` → rechazada o ajuste contable?                             | (a) rechazada; (b) ajuste (reduce bruto)                                              | (a) rechazada (D10)          | Importe negativo es corrupción en origen; aceptarlo inflaría neto artificialmente                                               |
+| A11 | ¿Devolución con `refunded_at < created_at` del pedido → rechazada o aceptada?           | (a) rechazada; (b) aceptada con atribución a `refunded_at`                            | (a) rechazada (D11)          | No se puede devolver antes de comprar; indica dato corrupto                                                                     |
+| A12 | ¿"Fecha de proceso" para detectar fechas futuras: reloj del sistema o dato del inbox?   | (a) `date('now')`; (b) `MAX(DATE(created_at))` de `stg_orders`                       | (b) dato del inbox (D12)     | Determinismo: los tests producen el mismo resultado sea cual sea el día de ejecución                                            |
+| A13 | ¿Qué columnas adicionales puede tener `rejected.csv`?                                   | Mínimo `source`, `record_id`, `reason`                                                | Añadir `day` para diagnóstico | El ticket pide "como mínimo"; añadir ayuda a Finanzas                                                                          |
+| A14 | ¿Pedidos con `status ≠ confirmed` se incluyen o ignoran?                                | (a) solo confirmed; (b) todos                                                         | (a) solo confirmed (D13)     | Coherencia con `daily_sales`                                                                                                    |
 
 ## Risks / Trade-offs
 
