@@ -1,0 +1,50 @@
+# Revisión de código — Fase 6
+
+Revisión del trabajo completo del pipeline Kivora (`kivora/`, `sql/`, `tests/`)
+realizada por un revisor independiente de la sesión que escribió el código.
+
+- **Revisor:** subagente de revisión independiente (equivalente a `/code-review`),
+  lanzado el 2026-12-23. Cada hallazgo se verificó después contra el código real
+  antes de registrarlo aquí.
+- **Contrato de referencia:** `docs/data-contracts/daily_sales.md`.
+
+## Hallazgos
+
+| # | Hallazgo | Ubicación | Encontrado por | Gravedad | Decisión | Motivo |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `daily_sales.gross_amount` suma `total_amount` crudo (EUR+GBP+USD) sin aplicar `rate_to_eur`; viola el contrato que exige EUR. | `sql/daily_sales.sql:10` | Revisor independiente (verificado) | Alta | Aceptado | Incumple el contrato (`daily_sales.md:18,31-33`). `daily_customer_metrics.sql` ya convierte, lo que confirma la incoherencia. |
+| 2 | `top_customers` también suma sin convertir a EUR; el ranking del top 10 opera sobre monedas mezcladas. | `sql/top_customers.sql:8,15` | Revisor independiente (verificado) | Alta | Aceptado | El orden del top 10 queda incorrecto al comparar importes en monedas distintas. |
+| 3 | `sales_date` sale de `substr(created_at,1,10)` (fecha UTC), no de `Europe/Madrid`. Un pedido nocturno UTC cae en el día equivocado. | `sql/staging.sql:17`; usado por `daily_sales.sql:7` | Revisor independiente (verificado) | Alta | Aceptado | El contrato (`daily_sales.md:15`) exige día natural en hora peninsular. `tzdata` está declarado como dependencia pero no se usa. |
+| 4 | `daily_sales` usa `INNER JOIN stg_customers`, descartando ventas sin cliente conocido en vez de asignar `country='UNKNOWN'`. | `sql/daily_sales.sql:15-16` | Revisor independiente (verificado) | Alta | Aceptado | El contrato (`daily_sales.md:16`) exige `UNKNOWN`. `daily_customer_metrics.sql` ya lo hace con `LEFT JOIN` + `COALESCE`. |
+| 5 | `test_gross_matches_source_total` calcula `expected` sumando `total_amount` sin FX, consagrando el bug #1 en lugar de proteger el contrato. | `tests/test_pipeline.py:81` | Revisor independiente (verificado) | Alta | Aceptado | Un test debe fallar con el código roto; este pasa precisamente porque el pipeline tampoco convierte. Hay que recalcular `expected` con `rate_to_eur` y añadir tests de zona horaria y de `UNKNOWN`. |
+| 6 | Pedidos con moneda desconocida o importe nulo se marcan en `stg_rejected` pero siguen en `stg_orders`, por lo que aún se cuentan en `daily_sales`/`top_customers`. | `sql/staging.sql:23-37` | Revisor independiente (verificado) | Media | Aceptado | El contrato (`daily_sales.md:34-35`) dice que no se usan. Hay que excluirlos de las dos salidas (o de `stg_orders`). |
+| 7 | `stg_customers` no deduplica por `customer_id`; si un cliente aparece en varios días con algún campo distinto, el `JOIN` de `daily_sales` multiplica sus ventas. | `sql/staging.sql:40-46` | Revisor independiente (verificado) | Baja | Aceptado | Riesgo de doble conteo. `daily_customer_metrics.sql` ya deduplica; conviene unificar el criterio. |
+| 8 | Las columnas monetarias de `daily_customer_metrics` se almacenan como TEXTO (`printf('%.2f',...)`) y luego se agregan con `SUM`/`ABS`/comparaciones. | `sql/daily_customer_metrics.sql` | Revisor independiente | Baja | Rechazado | Funciona por coerción de SQLite y no afecta a las salidas contractuales. El formato a 2 decimales debería hacerse al exportar, pero se deja como mejora futura fuera del alcance de esta entrega. |
+| 9 | `export_table` interpola el nombre de tabla en el SQL (`f"SELECT * FROM {table}"`). | `kivora/pipeline.py:25` | Revisor independiente | Baja | Rechazado | Los nombres vienen de una constante fija (`EXPORTS`); no hay entrada externa ni riesgo real de inyección. |
+| 10 | `daily_sales`/`top_customers` unían con `stg_payments`, duplicando pedidos con más de un pago `captured` (3 casos reales) en `orders_count` y `gross_amount`. | `sql/daily_sales.sql`, `sql/top_customers.sql` | Autor, al implementar 1-7 | Media | Aceptado | El contrato (`daily_sales.md:27`) dice que cada venta cuenta una sola vez. Resuelto sustituyendo el `JOIN` por `EXISTS (... status='captured')`. |
+
+## Resumen
+
+La rama de refunds y `daily_customer_metrics` está sólida y bien cubierta por
+tests. El problema está en las dos salidas contractuales principales:
+`daily_sales` y `top_customers` no cumplen el contrato (sin conversión a EUR,
+fecha en UTC en lugar de `Europe/Madrid`, país faltante descartado en vez de
+`UNKNOWN` y pedidos rechazados que siguen sumando), y el test que debería
+protegerlo valida el comportamiento incorrecto.
+
+Se aceptan y **aplican** los hallazgos 1–7 (más el 10, detectado al implementar):
+
+- Conversión a EUR con `rate_to_eur` en `daily_sales` y `top_customers` (1, 2).
+- `sales_date` en `Europe/Madrid` mediante la función SQLite `madrid_date` (3).
+- `country` no informado (NULL o cadena vacía) → `UNKNOWN`, con cliente
+  deduplicado por `LEFT JOIN` (4, 7).
+- Pedidos rechazados excluidos de ambas salidas (6).
+- `test_gross_matches_source_total` recalculado con FX y exclusiones, más tests
+  de zona horaria, `UNKNOWN`, conversión EUR y moneda no convertible (5).
+- Cada venta cuenta una sola vez pese a varios pagos `captured`, usando `EXISTS`
+  en vez de `JOIN stg_payments` (10).
+
+Se rechazan 8 y 9 por quedar fuera del alcance y no afectar a las salidas.
+
+**Verificación:** `uv run python tasks.py test` → 38 pasan; `check` sin errores;
+salida idempotente entre ejecuciones.

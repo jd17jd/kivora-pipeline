@@ -72,15 +72,134 @@ def test_exact_duplicate_orders_counted_once(tmp_path):
 
 # Integración (inbox real)
 def test_gross_matches_source_total(tmp_path):
-    """El total de daily_sales es el total de los pedidos pagados en el origen."""
+    """El total de daily_sales es la suma de las ventas pagadas convertidas a EUR.
+
+    Aplica rate_to_eur por la moneda del pedido y excluye los rechazados (moneda
+    no convertible o importe nulo), como exige docs/data-contracts/daily_sales.md.
+    """
     inbox = initial_inbox(tmp_path)
     run(inbox, REFERENCE, tmp_path / "out")
+    rates = {r["currency"]: float(r["rate_to_eur"]) for r in read_csv(REFERENCE / "fx_rates.csv")}
     paid = {p["order_id"] for day in INITIAL_DAYS
             for p in read_csv(inbox / day / "payments.csv") if p["status"] == "captured"}
-    orders = {tuple(o.values()) for day in INITIAL_DAYS for o in read_csv(inbox / day / "orders.csv")}
-    expected = sum(float(o[6]) for o in orders if o[0] in paid and o[4] != "cancelled")
+    # Última versión de cada pedido por updated_at, como hace stg_orders.
+    latest = {}
+    for day in INITIAL_DAYS:
+        for o in read_csv(inbox / day / "orders.csv"):
+            prev = latest.get(o["order_id"])
+            if prev is None or o["updated_at"] >= prev["updated_at"]:
+                latest[o["order_id"]] = o
+    expected = 0.0
+    for o in latest.values():
+        if o["order_id"] not in paid or o["status"] == "cancelled":
+            continue
+        if o["currency"] not in rates or not o["total_amount"]:
+            continue  # rechazado: no se usa
+        expected += round(float(o["total_amount"]) * rates[o["currency"]], 2)
     total = sum(float(r["gross_amount"]) for r in read_csv(tmp_path / "out" / "daily_sales.csv"))
-    assert round(total, 2) == round(expected, 2)
+    assert total == pytest.approx(expected, abs=0.005)
+
+
+# Unitario (fixture)
+def test_daily_sales_converts_to_eur(tmp_path):
+    """gross_amount en EUR: un pedido en GBP se multiplica por rate_to_eur (1.17)."""
+    order = {"order_id": "K-FX1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
+             "currency": "GBP", "total_amount": "100.00"}
+    payment = {"payment_id": "P-FX1", "order_id": "K-FX1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "100.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "GB", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = read_csv(tmp_path / "out" / "daily_sales.csv")
+    assert len(rows) == 1
+    # GBP 100.00 × 1.17 = 117.00
+    assert float(rows[0]["gross_amount"]) == pytest.approx(117.00, abs=0.005)
+
+
+# Unitario (fixture)
+def test_top_customers_in_eur(tmp_path):
+    """top_customers expresa gross_amount en EUR (GBP 200.00 × 1.17 = 234.00)."""
+    order = {"order_id": "K-TC1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+             "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
+             "currency": "GBP", "total_amount": "200.00"}
+    payment = {"payment_id": "P-TC1", "order_id": "K-TC1", "paid_at": "2026-09-01T10:01:00Z",
+               "method": "card", "status": "captured", "amount": "200.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "GB", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = read_csv(tmp_path / "out" / "top_customers.csv")
+    assert len(rows) == 1
+    assert float(rows[0]["gross_amount"]) == pytest.approx(234.00, abs=0.005)
+
+
+# Unitario (fixture)
+def test_sales_date_uses_madrid_timezone(tmp_path):
+    """Un pedido a las 23:30 UTC del 09-01 cae el 09-02 en Europe/Madrid (verano, UTC+2)."""
+    order = {"order_id": "K-TZ1", "customer_id": "C1", "created_at": "2026-09-01T23:30:00Z",
+             "updated_at": "2026-09-01T23:30:00Z", "status": "confirmed",
+             "currency": "EUR", "total_amount": "10.00"}
+    payment = {"payment_id": "P-TZ1", "order_id": "K-TZ1", "paid_at": "2026-09-01T23:31:00Z",
+               "method": "card", "status": "captured", "amount": "10.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = read_csv(tmp_path / "out" / "daily_sales.csv")
+    assert len(rows) == 1
+    assert rows[0]["sales_date"] == "2026-09-02"
+
+
+# Unitario (fixture)
+def test_daily_sales_unknown_country(tmp_path):
+    """País no informado → UNKNOWN: tanto si el cliente no está en customers.csv (C999)
+    como si está con el país vacío (C1). Ninguna de las dos ventas se descarta."""
+    orders = [
+        {"order_id": "K-UC1", "customer_id": "C999", "created_at": "2026-09-01T10:00:00Z",
+         "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
+         "currency": "EUR", "total_amount": "40.00"},
+        {"order_id": "K-UC2", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+         "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
+         "currency": "EUR", "total_amount": "60.00"},
+    ]
+    payments = [
+        {"payment_id": "P-UC1", "order_id": "K-UC1", "paid_at": "2026-09-01T10:01:00Z",
+         "method": "card", "status": "captured", "amount": "40.00"},
+        {"payment_id": "P-UC2", "order_id": "K-UC2", "paid_at": "2026-09-01T10:01:00Z",
+         "method": "card", "status": "captured", "amount": "60.00"},
+    ]
+    customer = {"customer_id": "C1", "name": "Ana", "country": "", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", orders, payments, [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = read_csv(tmp_path / "out" / "daily_sales.csv")
+    assert len(rows) == 1
+    assert rows[0]["country"] == "UNKNOWN"
+    # Las dos ventas (C999 ausente + C1 con país vacío) suman bajo UNKNOWN: 40 + 60 = 100.
+    assert rows[0]["orders_count"] == "2"
+    assert float(rows[0]["gross_amount"]) == pytest.approx(100.00, abs=0.005)
+
+
+# Unitario (fixture)
+def test_daily_sales_excludes_unknown_currency(tmp_path):
+    """Un pedido en una moneda fuera de fx_rates no suma en daily_sales y va a rejected."""
+    good = {"order_id": "K-G1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+            "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
+            "currency": "EUR", "total_amount": "30.00"}
+    bad = {"order_id": "K-B1", "customer_id": "C1", "created_at": "2026-09-01T10:00:00Z",
+           "updated_at": "2026-09-01T10:00:00Z", "status": "confirmed",
+           "currency": "XYZ", "total_amount": "999.00"}
+    payments = [
+        {"payment_id": "P-G1", "order_id": "K-G1", "paid_at": "2026-09-01T10:01:00Z",
+         "method": "card", "status": "captured", "amount": "30.00"},
+        {"payment_id": "P-B1", "order_id": "K-B1", "paid_at": "2026-09-01T10:01:00Z",
+         "method": "card", "status": "captured", "amount": "999.00"},
+    ]
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [good, bad], payments, [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = read_csv(tmp_path / "out" / "daily_sales.csv")
+    assert len(rows) == 1
+    assert float(rows[0]["gross_amount"]) == pytest.approx(30.00, abs=0.005)
+    assert "K-B1" in {r["record_id"] for r in read_csv(tmp_path / "out" / "rejected.csv")}
 
 
 # ---------------------------------------------------------------------------

@@ -3,12 +3,32 @@
 import csv
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from kivora import ingest
 
 ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = ROOT / "sql"
+
+_MADRID = ZoneInfo("Europe/Madrid")
+
+
+def _madrid_date(timestamp):
+    """Día natural (AAAA-MM-DD) en Europe/Madrid a partir de un instante UTC ISO-8601.
+
+    El contrato de `daily_sales` fija la fecha en hora peninsular, no en UTC
+    (`docs/data-contracts/daily_sales.md`). `zoneinfo` resuelve el horario de
+    verano, así que un pedido de las 23:30 UTC en septiembre cae en el día
+    siguiente.
+    """
+    if timestamp is None:
+        return None
+    moment = datetime.fromisoformat(timestamp)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(_MADRID).date().isoformat()
 
 SCRIPTS = [
     "staging.sql",
@@ -72,6 +92,7 @@ def run(inbox, reference, out):
     if database.exists():
         database.unlink()
     conn = sqlite3.connect(database)
+    conn.create_function("madrid_date", 1, _madrid_date, deterministic=True)
     try:
         days = ingest.load_inbox(conn, inbox)
         ingest.load_refunds(conn, inbox)

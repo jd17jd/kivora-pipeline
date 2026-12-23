@@ -14,7 +14,7 @@ SELECT DISTINCT
     r.status,
     r.currency,
     CAST(r.total_amount AS REAL) AS total_amount,
-    substr(r.created_at, 1, 10) AS order_date
+    madrid_date(r.created_at) AS order_date
 FROM raw_orders r
 WHERE r.updated_at = (
     SELECT MAX(r2.updated_at) FROM raw_orders r2 WHERE r2.order_id = r.order_id
