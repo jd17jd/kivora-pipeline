@@ -25,8 +25,9 @@ Las decisiones de diseño y su justificación están en `docs/`,
 la revisión final del código, en [`docs/review.md`](docs/review.md).
 
 
+
 ## Entradas:
-### 1. `data/inbox/`
+### `data/inbox/`
 
 Cada día es una carpeta `data/inbox/AAAA-MM-DD/` con las fuentes de ese día.
 El formato completo de cada fichero está en [`docs/sources.md`](docs/sources.md):
@@ -43,9 +44,10 @@ y algunos campos pueden faltar o venir vacíos.
 
 **Esta carpeta no se modifica nunca**, toda la limpieza ocurre en el pipeline.
 
-### 2. `data/reference/`
+### `data/reference/`
 
 Tablas de referencia. `fx_rates.csv` contiene los tipos de cambio para convertir cada moneda a EUR.
+
 
 
 ## Qué produce el pipeline
@@ -59,6 +61,7 @@ A partir de `data/inbox/` y de los tipos de cambio de `data/reference/`, el  pip
 | `daily_customer_metrics.csv` | Por cliente y día: pedidos, importe bruto, devuelto y neto, nº de devoluciones y fecha de la última compra, en EUR.  | Finanzas (Control de Gestión) |
 | `rejected.csv`               | Registros descartados (moneda no convertible, importe nulo, devoluciones inválidas…) con su motivo.                  | Equipo de datos               |
 | `quality_report.json`        | Resultado de los controles de calidad sobre la salida.                                                               | Equipo de datos               |
+
 
 
 ## Cómo funciona el pipeline
@@ -84,11 +87,14 @@ A partir de `data/inbox/` y de los tipos de cambio de `data/reference/`, el  pip
 | 13. Informe de calidad       | `kivora/pipeline.py:53-85,104`   | Pasa tres controles de calidad y escribe `quality_report.json`                      |
 
 
+
 ## Cómo se ejecuta
 
 ```bash
 uv run python tasks.py run
 ```
+
+
 
 ## Cómo se prueba
 
@@ -101,6 +107,8 @@ Los tests usan los datos reales de `data/inbox/` (y fixtures para los casos que
 no aparecen en ellos) con valores exactos esperados, de modo que fallen si el
 código se rompe. El trabajo está terminado cuando `test` pasa en verde y `check`
 no reporta errores.
+
+
 
 ## Cómo se trabaja en el proyecto con el agente
 
@@ -135,6 +143,8 @@ El trabajo completo está organizado por fases:
    [`docs/review.md`](docs/review.md) con su gravedad, la decisión (aceptado o
    rechazado) y el motivo, y se aplican los cambios aceptados.
 
+
+
 ## Preparar el entorno
 
 Se necesitan [uv](https://docs.astral.sh/uv/), Git y Claude Code. `uv`
@@ -147,6 +157,8 @@ uv run python tasks.py run
 uv run python tasks.py test
 ```
 
+
+
 ## Tareas
 
 | Orden                       | Qué hace                                                    |
@@ -158,6 +170,8 @@ uv run python tasks.py test
 | `python tasks.py deliver N` | Recibe la entrega `N` de la tienda                          |
 | `python tasks.py reset`     | Borra `output/`                                             |
 
+
+
 ## Interfaz de ejecución
 
 El equipo de Plataforma lanza el pipeline así, y esta interfaz **no se puede cambiar**:
@@ -167,6 +181,8 @@ uv run python -m kivora --inbox data/inbox --reference data/reference --out outp
 ```
 
 Las tres opciones tienen esos valores por defecto.
+
+
 
 ## Estructura
 
