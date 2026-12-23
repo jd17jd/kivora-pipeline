@@ -42,5 +42,5 @@ esquema)_
   nuevos ficheros.
 - **`tests/`**: nuevos tests de integración para los casos listados en la
   especificación.
-- **Sin cambios en la interfaz de ejecución** (`uv run python -m kivora …`).
+- **Sin cambios en la interfaz de ejecución** (`uv run python -m kivora ...`).
 - **Sin nuevas dependencias** (solo biblioteca estándar + SQLite).
