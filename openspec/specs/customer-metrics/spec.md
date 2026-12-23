@@ -10,23 +10,12 @@ salida: métricas, registros rechazados e informe de calidad.
 
 ### Requirement: Ingesta de devoluciones
 
-El pipeline SHALL leer `refunds.json` de cada subcarpeta de `--inbox` que
-contenga ese fichero. Los días sin devoluciones no traen el fichero; su
-ausencia no es un error.
-
-Cada elemento del JSON tiene los campos `refund_id`, `order_id`,
-`refunded_at` (ISO 8601 UTC), el importe de la devolución (número) y
-`currency` (ISO 4217). El importe viene en uno de dos nombres de campo según
-el formato de la entrega:
-
-- formato antiguo (hasta el 7 de septiembre de 2026): campo `amount`;
-- formato nuevo (desde el 8 de septiembre de 2026): campo `refund_amount`.
-
-El pipeline SHALL aceptar ambos formatos y leer el importe del campo presente,
-sin que el nombre del campo de origen afecte a ninguna cifra de salida. El
-formato nuevo puede incluir además un campo `reason` (texto, puede ser `null`);
-el pipeline SHALL ignorarlo: no participa en ninguna métrica ni en los ficheros
-de salida.
+El pipeline SHALL leer `refunds.json` de cada subcarpeta de `--inbox`; su
+ausencia (un día sin devoluciones) no es un error. Cada elemento tiene
+`refund_id`, `order_id`, `refunded_at` (ISO 8601 UTC), `currency` y el importe
+de la devolución. El nombre del campo del importe depende del formato de la
+entrega —`amount` o `refund_amount`— y el pipeline SHALL aceptar ambos. Un
+campo `reason` opcional SHALL ignorarse.
 
 #### Scenario: Día sin refunds.json
 

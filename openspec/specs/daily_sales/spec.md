@@ -3,6 +3,33 @@
 > Esta spec documenta cómo funciona `daily_sales` **hoy**, defectos incluidos.
 > No es el comportamiento deseado; es la línea base sobre la que se aplicarán los cambios de KIV-101.
 
+## Purpose
+
+Línea base del comportamiento **actual** de `daily_sales` (defectos incluidos):
+la referencia sobre la que se aplicarán los cambios de KIV-101. No describe el
+comportamiento deseado. Las secciones posteriores detallan fuentes, cada punto
+del comportamiento, los defectos conocidos (B1–B4) y los tests existentes.
+
+## Requirements
+
+### Requirement: Composición actual de `daily_sales`
+
+`daily_sales` SHALL producir `output/daily_sales.csv` con una fila por
+combinación de día y país y las columnas `sales_date`, `country`,
+`orders_count` y `gross_amount`, incluyendo solo pedidos con `status` distinto
+de `cancelled` y con al menos un pago `captured`, y contando cada pedido una
+vez. El comportamiento actual arrastra los defectos B1–B4 (detallados abajo):
+fecha en UTC, `gross_amount` sin convertir a EUR y `country` vacío.
+
+#### Scenario: Salida actual sobre los días 1–3 de `data/inbox/`
+
+- **WHEN** se ejecuta el pipeline sobre `data/inbox/` para los días
+  `2026-09-01`, `2026-09-02` y `2026-09-03`
+- **THEN** el `gross_amount` agregado es **7840.72** (moneda sin convertir), no
+  **7905.15** (el valor en EUR)
+- **AND** las filas de clientes sin país salen con `country` vacío, p. ej.
+  `2026-09-01,,3,314.95`
+
 ## Qué produce
 
 `output/daily_sales.csv` — una fila por combinación de día y país, con el número de pedidos y el importe bruto agregado.
