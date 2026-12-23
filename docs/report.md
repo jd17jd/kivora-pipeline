@@ -331,7 +331,7 @@ sin errores; salida idempotente entre ejecuciones.
 
 ---
 
-## Anexo A · Revisión del plan de la fase 2 (`add-customer-metrics`)
+## Anexo A: Revisión del plan de la fase 2 (`add-customer-metrics`)
 
 Material de apoyo citado por las secciones 1 y 3. Revisión crítica del borrador
 generado por el agente en el change `add-customer-metrics`. Todos los cambios son correcciones de datos
