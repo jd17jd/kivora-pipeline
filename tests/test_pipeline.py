@@ -202,6 +202,24 @@ def test_daily_sales_excludes_unknown_currency(tmp_path):
     assert "K-B1" in {r["record_id"] for r in read_csv(tmp_path / "out" / "rejected.csv")}
 
 
+# Unitario (fixture)
+def test_metric_date_uses_madrid_timezone(tmp_path):
+    """daily_customer_metrics: un pedido a las 23:30 UTC del 09-01 cuenta el 09-02
+    en Europe/Madrid, igual que daily_sales (verano, UTC+2)."""
+    order = {"order_id": "K-MTZ1", "customer_id": "C1", "created_at": "2026-09-01T23:30:00Z",
+             "updated_at": "2026-09-01T23:30:00Z", "status": "confirmed",
+             "currency": "EUR", "total_amount": "10.00"}
+    payment = {"payment_id": "P-MTZ1", "order_id": "K-MTZ1", "paid_at": "2026-09-01T23:31:00Z",
+               "method": "card", "status": "captured", "amount": "10.00"}
+    customer = {"customer_id": "C1", "name": "Ana", "country": "ES", "signup_date": "2025-01-01"}
+    write_day(tmp_path / "inbox", "2026-09-01", [order], [payment], [customer])
+    run(tmp_path / "inbox", REFERENCE, tmp_path / "out")
+    rows = read_csv(tmp_path / "out" / "daily_customer_metrics.csv")
+    assert len(rows) == 1
+    assert rows[0]["metric_date"] == "2026-09-02"
+    assert rows[0]["last_purchase_date"] == "2026-09-02"
+
+
 # ---------------------------------------------------------------------------
 # Helpers para los tests nuevos
 # ---------------------------------------------------------------------------
