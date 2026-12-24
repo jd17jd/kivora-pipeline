@@ -10,7 +10,7 @@ al revisar la planificación que el agente generó en la fase 2.
 En fase 2 el agente generó la spec y el plan, pero quedaron (a) errorres
 factuales en los ejemplos y (b) ambigüedades sin decidir.
 Al implementar en fase 4 los detecté y los cerré.
-Detalle en "Revisión del plan" y en la sección 3 (vuelta 9).
+Detalle en el Anexo A y en la sección 3 (vuelta 9).
 
 ### Decisiones y quién las propuso
 
@@ -158,7 +158,7 @@ Dos errores en la documentación generada automáticamente, detectados al contra
 | 9.1 | `acceptance` / comentarios de tarea      | El agente afirmó que C014 acumularía "150 EUR" (R-1005 duplicado) | R-1005 es un único refund de 75 EUR sobre K-10149        | Revisión manual de `data/inbox/2026-09-05/refunds.json`                |
 | 9.2 | `design.md` D5 y `spec.md` scenario C011 | R-1016 citado como devolución en GBP; R-1001 vinculado a K-10077  | R-1016 es EUR; R-1001 corresponde a K-10068 (no K-10077) | Revisión manual de `data/inbox/2026-09-04/refunds.json` y `orders.csv` |
 
-Ambos errores estaban ya registrados en la tabla de la sección "Revisión del plan" de este mismo documento y corregidos en los artefactos antes del commit de fase 4.
+Ambos errores estaban ya registrados en la tabla del Anexo A de este mismo documento y corregidos en los artefactos antes del commit de fase 4.
 
 ---
 
@@ -269,20 +269,72 @@ verde.
 
 ## 6. Revisión
 
-_Pendiente de completar en fase 6._
+El detalle está en [`docs/review.md`](review.md); aquí el resumen.
+
+**Revisor independiente.** El trabajo completo (`kivora/`, `sql/`, `tests/`) lo
+revisó un subagente de revisión distinto de la sesión que escribió el código
+(equivalente a `/code-review`). Cada hallazgo se verificó después contra el
+código real antes de registrarlo, y las decisiones (aceptado/rechazado) son
+mías.
+
+**Resultado: 12 hallazgos, 10 aceptados y aplicados, 2 rechazados.**
+
+- El problema grave estaba en las dos salidas que venían del **esqueleto inicial
+  y nunca se habían vuelto a tocar**: `daily_sales` y `top_customers` no cumplían
+  el contrato (importes sin convertir a EUR, fecha en UTC en vez de
+  `Europe/Madrid`, país faltante descartado en vez de `UNKNOWN`, pedidos
+  rechazados que seguían sumando y doble conteo de pedidos con varios pagos). El
+  único test que podía protegerlo (`test_gross_matches_source_total`) validaba el
+  comportamiento incorrecto, así que la suite en verde daba falsa confianza.
+- Esos fallos **no afectaban a `daily_customer_metrics.csv`**: las salidas son
+  ramas independientes desde `staging.sql` y esa tabla ya convertía a EUR
+  correctamente. Las mejoras que sí recibió (fecha en `Europe/Madrid`, país vacío
+  → `UNKNOWN`) fueron de coherencia con `daily_sales`, no arrastres.
+- **Aceptados (1–7, 10–12):** conversión a EUR, día en `Europe/Madrid` vía la
+  función SQLite `madrid_date`, `UNKNOWN` con cliente deduplicado, exclusión de
+  rechazados, conteo único de cada venta con `EXISTS`, y la corrección del test
+  más los nuevos de zona horaria, `UNKNOWN`, conversión y moneda no convertible.
+- **Rechazados (8, 9):** columnas monetarias como texto y la interpolación del
+  nombre de tabla en `export_table`; fuera de alcance y sin impacto en las
+  salidas, con el motivo registrado en la tabla.
+- Los hallazgos 10, 11 y 12 no los encontró el revisor, sino que surgieron al
+  implementar los anteriores (conteo con varios pagos, fecha UTC y país vacío en
+  `daily_customer_metrics`): la implementación cuidadosa destapó lo que la
+  revisión automática no vio.
+
+**Verificación:** `uv run python tasks.py test` → **40 passed**; `tasks.py check`
+sin errores; salida idempotente entre ejecuciones.
 
 ---
 
 ## 7. Qué haría distinto
 
-_Pendiente de completar en fase 6._
+- **Probar los contratos, no solo los tickets.** El trabajo se concentró en la
+  funcionalidad nueva (devoluciones y `daily_customer_metrics`) y nadie volvió a
+  `daily_sales`/`top_customers`, que ya venían rotas del esqueleto. Un test
+  derivado directamente del contrato de `daily_sales` (EUR, `Europe/Madrid`,
+  `UNKNOWN`) desde la fase 1 habría cazado el fallo mucho antes de la fase 6.
+- **Desconfiar del código heredado, no solo de los datos.** Verifiqué cada cifra
+  contra `data/inbox/`, pero asumí que la parte ya existente del pipeline cumplía
+  su contrato. El análisis de la fase 1 llegó a documentar los fallos (B1–B3),
+  pero no se abrió un ticket para corregirlos; los habría enlazado a una tarea en
+  vez de dejarlos solo anotados.
+- **Vigilar los tests que "pasan por construcción".** Dos veces apareció el mismo
+  patrón: `ALL_DAYS` limitado a los días 01–07 (falso verde del cambio de
+  esquema) y `test_gross_matches_source_total` calculando el esperado con la
+  misma fórmula rota. Revisaría explícitamente, por cada test, con qué versión
+  del código fallaría.
+- **Adelantar la revisión independiente.** Dejarla solo para la fase 6 hizo que
+  hallazgos básicos aparecieran al final. Pasar un revisor independiente al cerrar
+  cada ticket habría repartido el esfuerzo y detectado antes las incoherencias
+  entre salidas.
 
 ---
 
-## Revisión del plan — add-customer-metrics (fase 2)
+## Anexo A · Revisión del plan de la fase 2 (`add-customer-metrics`)
 
-Revisión crítica del borrador generado por el agente en el change
-`add-customer-metrics`. Todos los cambios son correcciones de datos
+Material de apoyo citado por las secciones 1 y 3. Revisión crítica del borrador
+generado por el agente en el change `add-customer-metrics`. Todos los cambios son correcciones de datos
 incorrectos o mejoras de claridad; no hubo cambios de alcance ni de
 decisiones de diseño.
 
