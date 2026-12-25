@@ -183,7 +183,7 @@ def acceptance(_):
                 fail("R-1006 dedup", f"refunded_amount not numeric: {actual!r}")
 
         # Scenario: quality_report.json — 3 checks; los dos primeros pasan,
-        # el tercero (refunded_not_exceeds_order) falla con K-10148 (1 infractor conocido)
+        # el tercero (refunded_not_exceeds_order) falla con 2 infractores: K-10148 y K-10155
         with open(out / "quality_report.json", encoding="utf-8") as fh:
             report = json.load(fh)
         checks_list = report.get("checks", [])
@@ -192,7 +192,8 @@ def acceptance(_):
         expected = {
             "net_equals_gross_minus_refunded": (True, 0),
             "refunded_not_exceeds_gross": (True, 0),
-            "refunded_not_exceeds_order": (False, 1),  # K-10148: 101.20 EUR > 92.00 EUR pedido
+            # K-10148: 101.20 EUR > 92.00 EUR; K-10155: 90.00 EUR > 80.00 EUR
+            "refunded_not_exceeds_order": (False, 2),
         }
         for chk in checks_list:
             name = chk.get("name")

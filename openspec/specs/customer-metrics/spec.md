@@ -309,8 +309,10 @@ devoluciones en EUR no supera el importe del pedido en EUR.
   las devoluciones `R-1004` (60.00 USD × 0.92 = 55.20 EUR, 2026-09-05) y
   `R-1009` (50.00 USD × 0.92 = 46.00 EUR, 2026-09-07); total devuelto =
   101.20 EUR > 92.00 EUR de pedido
+- **AND** el pedido `K-10155` (80.00 EUR) tiene las devoluciones `R-1013`
+  (70.00 EUR) y `R-1035` (20.00 EUR); total devuelto = 90.00 EUR > 80.00 EUR
 - **THEN** `quality_report.json` tiene el check `refunded_not_exceeds_order`
-  con `"passed": false` y `"failed_records": 1` (K-10148)
+  con `"passed": false` y `"failed_records": 2` (K-10148 y K-10155)
 - **AND** el check `refunded_not_exceeds_gross` para C022 tiene
   `"passed": true` (C022 tiene 466.95 EUR gross vs 126.02 EUR refunded
   en total — la violación per-pedido queda absorbida a nivel cliente)
