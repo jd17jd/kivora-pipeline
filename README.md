@@ -70,8 +70,8 @@ A partir de `data/inbox/` y de los tipos de cambio de `data/reference/`, el  pip
 
 ### Pasos
 
-| Paso                         | Responsable                      | Qué hace                                                                                                                                                                                            |
-|------------------------------|----------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Paso                         | Responsable                      | Qué hace                                                                            |
+|------------------------------|----------------------------------|-------------------------------------------------------------------------------------|
 | 1. Arranque                  | `kivora/__main__.py:19-27`       | Lee los argumentos y arranca el pipeline                                            |
 | 2. Base de datos             | `kivora/pipeline.py:91-95`       | Crea la base SQLite y registra `madrid_date` (UTC → `Europe/Madrid`)                |
 | 3. Ingesta raw               | `kivora/ingest.py:20-36`         | Carga pedidos, clientes y pagos de cada día como texto                              |

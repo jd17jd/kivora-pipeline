@@ -14,21 +14,21 @@ Detalle en el Anexo A y en la sección 3 (vuelta 9).
 
 ### Decisiones y quién las propuso
 
-| Decisión                                             | Propuesta por                            | Alternativa considerada                  | Por qué se decidió así                                                                       |
-|------------------------------------------------------|------------------------------------------|------------------------------------------|----------------------------------------------------------------------------------------------|
-| D1: `metric_date` por fecha del evento               | Agente, confirmada por mí                | fecha del pedido para las devoluciones   | cuadre contable: la devolución se registra el día que ocurre                                 |
-| D2: dedup de devoluciones por `refund_id`            | Agente                                   | enviar los duplicados a `rejected.csv`   | `R-1006` es un reenvío idéntico, no un error de negocio                                      |
-| D3: rechazo de `order_id` inexistente                | Agente                                   | incluir con el `customer_id` conocido    | sin pedido no hay bruto de referencia para el control de calidad                             |
-| D4: `country = UNKNOWN`                              | Agente                                   | rechazar el pedido                       | el importe es válido; perder la fila sería peor                                              |
-| D5: conversión por la moneda del pedido              | **Yo**, al cuestionar el caso GBP/EUR    | usar la moneda del propio refund         | el ticket dice que `amount` viene "en la moneda del pedido" y en los datos siempre coinciden |
-| D6: `last_purchase_date` global                      | **Yo**                                   | `MAX` solo del propio día                | evita `NULL` confuso en filas de solo-devolución                                             |
-| D7: redondeo a 2 decimales antes de agregar          | Agente, confirmada por mí                | redondear solo al exportar               | evita acumular errores de punto flotante en el control `net = gross − refunded`              |
-| D8: rechazo de devolución sobre pedido no confirmado | **Yo**, tras detectar R-1005             | rechazar solo si el `order_id` no existe | un pedido cancelado no es una venta                                                          |
-| D9: tercer control de calidad por pedido             | **Yo**, tras ver que K-10148 se ocultaba | cambiar el control per-cliente existente | aditivo: expone K-10148 sin romper el contrato del control existente                         |
-| D10: rechazo de devolución con importe negativo      | **Yo**, al revisar casos límite          | aceptarla como ajuste contable           | importe negativo es corrupción en origen; aceptarlo inflaría el neto artificialmente         |
-| D11: rechazo de devolución anterior al pedido        | **Yo**, al revisar casos límite          | aceptarla con atribución a `refunded_at` | no se puede devolver antes de comprar; indica dato corrupto                                  |
-| D12: rechazo de devolución con fecha futura          | **Yo**, al revisar casos límite          | aceptarla si llega antes del cierre      | dato corrupto; "futuro" se mide por `MAX(_day)` (última carpeta del inbox) para ser determinista  |
-| D13: lógica en SQL + Python mínimo                   | Agente                                   | implementar la agregación en Python      | coherencia con el patrón del proyecto                                                        |
+| Decisión                                                 | Propuesta por                            | Alternativa                               | Por qué se decidió así                                                                                                                  |
+|----------------------------------------------------------|------------------------------------------|-------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
+| **D1**: `metric_date` es la fecha de la devolución       | Agente, confirmada por mí                | que sea la fecha del pedido               | para que la devolución se registra el día que ocurre                                                                                    |
+| **D2**: dedup de devoluciones por `refund_id`            | Agente                                   | enviar los duplicados a `rejected.csv`    | `R-1006` es un reenvío idéntico, no un error de negocio                                                                                 |
+| **D3**: rechazo de `order_id` inexistente                | Agente                                   | incluir con el `customer_id` conocido     | sin pedido no hay bruto de referencia para el control de calidad                                                                        |
+| **D4**: `country = UNKNOWN` para clientes sin registro   | Agente                                   | rechazar el pedido                        | el importe es válido; perder la fila sería peor                                                                                         |
+| **D5**: Hacer devolución en la moneda del pedido         | **Yo**, al cuestionar el caso GBP/EUR    | usar la moneda del propio refund          | ticket dice que `amount` viene "en la moneda del pedido", por lo que ignoramos el campo `currency` de refunds                           |
+| **D6**: `last_purchase_date` global                      | **Yo**                                   | `MAX` solo del propio día                 | para saber cuándo compró por última vez ese cliente al ver una fila, independientemente de si esa fila tiene compras o solo devolucione |
+| **D7**: redondeo a 2 decimales antes de agregar          | Agente, confirmada por mí                | redondear solo al exportar                | evita acumular errores de punto flotante en el control `net = gross − refunded`                                                         |
+| **D8**: rechazo de devolución sobre pedido no confirmado | **Yo**, tras detectar R-1005             | rechazar solo si el `order_id` no existe  | un pedido cancelado no es una venta                                                                                                     |
+| **D9**: tercer control de calidad por pedido             | **Yo**, tras ver que K-10148 se ocultaba | cambiar el control per-cliente existente  | para no devolver más de lo que se compró en un pedido                                                                                   |
+| **D10**: rechazo de devolución con importe negativo      | **Yo**, al revisar casos límite          | aceptarla como ajuste contable            | importe negativo es corrupción en origen; aceptarlo inflaría el neto artificialmente                                                    |
+| **D11**: rechazo de devolución anterior al pedido        | **Yo**, al revisar casos límite          | aceptarla con atribución a `refunded_at`  | no se puede devolver antes de comprar; indica dato corrupto                                                                             |
+| **D12**: rechazo de devolución con fecha futura          | **Yo**, al revisar casos límite          | aceptarla si llega antes del cierre       | dato corrupto; "futuro" se mide por `MAX(_day)` (última carpeta del inbox) para ser determinista                                        |
+| **D13**: lógica en SQL + Python mínimo                   | Agente                                   | implementar la agregación en Python       | coherencia con el patrón del proyecto                                                                                                   |
 
 ---
 
@@ -223,13 +223,13 @@ Finanzas y Dirección Comercial se quedaban sin cifras. El análisis se consolid
 en `docs/specs/KIV-102/impact.md` y se commiteó **antes** del primer commit de
 código (se comprueba en el historial).
 
-| Componente | ¿Afectado? | Por qué |
-| --- | --- | --- |
-| `kivora/ingest.py` (`load_refunds`) | **Sí — la rotura** | leía `r["amount"]` por clave directa |
-| `sql/staging_refunds.sql`, `sql/daily_customer_metrics.sql` | No | si el importe se normaliza en la ingesta, el SQL sigue leyendo la misma columna |
-| `tests/test_pipeline.py` | Sí | cobertura ciega: la suite solo procesaba los días 01–07 |
-| `docs/sources.md`, spec `customer-metrics` | Sí | documentar los dos formatos y `reason` |
-| Contrato `daily_sales`, esquema de `output/` | No | el cambio **no es BREAKING** |
+| Componente                                                  | ¿Afectado?         | Por qué                                                                         |
+|-------------------------------------------------------------|--------------------|---------------------------------------------------------------------------------|
+| `kivora/ingest.py` (`load_refunds`)                         | **Sí: la rotura**  | leía `r["amount"]` por clave directa                                            |
+| `sql/staging_refunds.sql`, `sql/daily_customer_metrics.sql` | No                 | si el importe se normaliza en la ingesta, el SQL sigue leyendo la misma columna |
+| `tests/test_pipeline.py`                                    | Sí                 | cobertura ciega: la suite solo procesaba los días 01–07                         |
+| `docs/sources.md`, spec `customer-metrics`                  | Sí                 | documentar los dos formatos y `reason`                                          |
+| Contrato `daily_sales`, esquema de `output/`                | No                 | el cambio **no es BREAKING**                                                    |
 
 **Especificación y plan (solo lo que cambia).** El cambio se gestionó como un
 change de OpenSpec, `support-refunds-v2` (archivado en
