@@ -46,8 +46,8 @@ campo `reason` opcional SHALL ignorarse.
 
 El pipeline SHALL deduplicar las devoluciones por `refund_id`. Si el mismo
 `refund_id` aparece en más de un día de inbox, se usa solo la primera
-ocurrencia (orden cronológico de carpeta). Las demás se descartan
-silenciosamente (no van a `rejected.csv`).
+ocurrencia (orden cronológico de carpeta). Las demás no suman y SHALL
+registrarse en `rejected.csv` con `reason = 'duplicate record'`.
 
 #### Scenario: refund_id duplicado en dos días
 
@@ -56,8 +56,7 @@ silenciosamente (no van a `rejected.csv`).
 - **THEN** `daily_customer_metrics.csv` contiene exactamente una fila para el
   cliente de `K-10157` (C028) en la fecha `2026-09-05` con
   `refunded_amount = 12.00` (un solo cómputo)
-- **AND** `quality_report.json` no reporta ningún fallo por doble cómputo de
-  `R-1006`
+- **AND** `rejected.csv` contiene la fila `refunds,R-1006,duplicate record`
 
 ---
 
@@ -81,13 +80,47 @@ Si la moneda de un pedido no existe en `fx_rates.csv`, ese pedido MUST ir a
 
 ---
 
+### Requirement: Venta válida
+
+Un pedido SHALL contar como venta solo si su versión más reciente no está
+cancelada, tiene al menos un pago con `status = captured`, su moneda existe en
+`fx_rates.csv` y su importe no es nulo. `daily_customer_metrics`,
+`daily_sales` y `top_customers` SHALL usar esta misma definición. Los pedidos
+que no la cumplen SHALL ir a `rejected.csv`, y las devoluciones de un pedido
+sin cobrar SHALL rechazarse con `reason = 'order not paid: <order_id>'`; las de
+un pedido rechazado por otra causa, con `reason = 'order rejected: <order_id>'`.
+
+#### Scenario: Pedido confirmado sin pago cobrado
+
+- **WHEN** el pedido `K-10062` (C024, 99.00 EUR, 2026-09-02) está `confirmed`
+  y sus dos pagos están `failed`
+- **THEN** la fila `(2026-09-02, C024)` tiene `orders_count = 1` y
+  `gross_amount = 197.51`, sin los 99.00 EUR
+- **AND** `rejected.csv` contiene la fila `orders,K-10062,no captured payment`
+
+#### Scenario: Coherencia con daily_sales
+
+- **WHEN** se procesa el inbox completo (días 01–10)
+- **THEN** para cada día y país, `orders_count` y `gross_amount` sumados en
+  `daily_customer_metrics.csv` coinciden con los de `daily_sales.csv`
+  (total: 213 pedidos, 25072.41 EUR)
+
+#### Scenario: Devolución de un pedido sin cobrar (hipotético)
+
+- **WHEN** una devolución `R-1` referencia el pedido `K-1`, cuyo único pago
+  está `failed`
+- **THEN** `rejected.csv` contiene la fila `refunds,R-1,order not paid: K-1`
+- **AND** su importe no suma a `refunded_amount`
+
+---
+
 ### Requirement: Métricas diarias por cliente — estructura de salida
 
 El pipeline SHALL producir `daily_customer_metrics.csv` con una fila por
 `(metric_date, customer_id)` y las columnas: `metric_date`, `customer_id`,
 `country`, `orders_count`, `gross_amount`, `refunded_amount`, `net_amount`,
-`refunds_count`, `last_purchase_date`. Solo pedidos con
-`status = confirmed` contribuyen a `orders_count` y `gross_amount`.
+`refunds_count`, `last_purchase_date`. Solo las ventas válidas (requisito
+"Venta válida") contribuyen a `orders_count` y `gross_amount`.
 `country` es `UNKNOWN` si el cliente no está en `customers.csv`.
 
 #### Scenario: Fila de métricas para C011 el 2026-09-04
@@ -115,20 +148,20 @@ Ese día hizo 1 pedido de 49.04 EUR, le devolvieron 20.00 EUR, neto = 29.04 EUR.
 
 ### Requirement: Métricas diarias por cliente — `last_purchase_date`
 
-`last_purchase_date` SHALL ser el `MAX(DATE(created_at))` de los pedidos
-confirmados del cliente cuya fecha sea ≤ `metric_date` en el periodo
-procesado. Si no existe ningún pedido confirmado hasta esa fecha, el valor
+`last_purchase_date` SHALL ser la fecha (`Europe/Madrid`) más reciente de las ventas
+válidas del cliente cuya fecha sea ≤ `metric_date` en el periodo
+procesado. Si no existe ninguna venta válida hasta esa fecha, el valor
 es `NULL`. Esto garantiza que filas con `orders_count = 0` (generadas solo
 por devoluciones) también reflejen la última compra conocida del cliente.
 
 #### Scenario: `last_purchase_date` en fila de solo-devolución
 
-- **WHEN** C011 no tiene ningún pedido confirmado el 2026-09-06, pero tiene
-  la devolución `R-1007` (`refunded_at = 2026-09-06`) y su último pedido
-  confirmado con fecha ≤ 2026-09-06 es `K-10077` (`created_at = 2026-09-04`)
-- **THEN** la fila `(2026-09-06, C011)` tiene `orders_count = 0`,
-  `gross_amount = 0.00`, `refunded_amount = 15.50`, y
-  `last_purchase_date = 2026-09-04`
+- **WHEN** C022 no tiene ninguna venta el 2026-09-06, pero sí una devolución de
+  24.82 EUR ese día, y su última venta con fecha ≤ 2026-09-06 es `K-10102`
+  (`created_at = 2026-09-05T21:18:02Z`)
+- **THEN** la fila `(2026-09-06, C022)` tiene `orders_count = 0`,
+  `gross_amount = 0.00`, `refunded_amount = 24.82` y
+  `last_purchase_date = 2026-09-05`
 
 ---
 
@@ -167,14 +200,20 @@ se añaden aunque no haya pedidos ese mismo día.
 ### Requirement: Registros rechazados
 
 El pipeline SHALL escribir `rejected.csv` en `--out`. Tiene al menos las
-columnas `source`, `record_id` y `reason`. Contiene una fila por cada pedido
-o devolución que no pudo usarse. Si no hay rechazos, el fichero existe con
-solo la cabecera.
+columnas `source`, `record_id` y `reason`. Contiene una fila por cada registro
+recibido que no se usa, también las copias descartadas de un registro que sí se
+usa: por eso un `record_id` puede aparecer varias veces y su presencia no
+implica que el pedido quede fuera de las ventas. Si no hay descartes, el fichero
+existe con solo la cabecera.
 
 Causas de rechazo obligatorias:
 - Devolución cuyo `order_id` no existe en ningún día del inbox.
-- Pedido o devolución con moneda no encontrada en `fx_rates.csv`.
-- Pedido o devolución con `amount` nulo o no numérico.
+- Pedido con moneda no encontrada en `fx_rates.csv`.
+- Pedido o devolución con importe nulo o vacío.
+- Pedido cancelado (`order cancelled`) o sin pago cobrado (`no captured payment`).
+- Copia idéntica de un pedido, cliente o devolución (`duplicate record`).
+- Versión antigua de un pedido (`superseded by newer version`).
+- Devolución que supera el importe pendiente de su pedido.
 
 #### Scenario: Devolución sin pedido asociado
 
@@ -185,6 +224,45 @@ Causas de rechazo obligatorias:
   ```
   refunds,R-1003,order not found: K-19999
   ```
+
+#### Scenario: Pedido cancelado y versiones descartadas
+
+- **WHEN** `K-10149` llega `confirmed` el día 04 y `cancelled` el día 05, y
+  `K-10213` llega el día 08 y dos veces, idéntico y con importe corregido, los
+  días 09 y 10
+- **THEN** `rejected.csv` contiene las filas:
+
+  ```
+  orders,K-10149,order cancelled
+  orders,K-10149,superseded by newer version
+  orders,K-10213,duplicate record
+  orders,K-10213,superseded by newer version
+  ```
+- **AND** `K-10213` sigue contando como una venta de 89.90 EUR
+
+---
+
+### Requirement: Rechazo de devoluciones que superan el pedido
+
+Las devoluciones válidas de un pedido SHALL recorrerse por `refunded_at` y
+`refund_id`. La que haga que el total devuelto supere el importe del pedido, en
+la moneda del pedido, SHALL rechazarse entera con
+`reason = 'refund exceeds order: <order_id>'`. Las anteriores se conservan y la
+rechazada no consume importe.
+
+#### Scenario: Devolución que supera el importe pendiente
+
+- **WHEN** `K-10148` (100.00 USD) tiene `R-1004` (60.00 USD, 2026-09-05) y
+  `R-1009` (50.00 USD, 2026-09-07), y `K-10155` (80.00 EUR) tiene `R-1013`
+  (70.00 EUR, 2026-09-07) y `R-1035` (20.00 EUR, 2026-09-09)
+- **THEN** `rejected.csv` contiene las filas:
+
+  ```
+  refunds,R-1009,refund exceeds order: K-10148
+  refunds,R-1035,refund exceeds order: K-10155
+  ```
+- **AND** la fila `(2026-09-05, C022)` conserva los 55.20 EUR de `R-1004`, y los
+  46.00 EUR de `R-1009` no suman en `(2026-09-07, C022)`
 
 ---
 
@@ -291,7 +369,7 @@ Los controles obligatorios son:
 #### Scenario: Informe sin incidencias
 
 - **WHEN** todos los registros procesados son válidos
-- **THEN** `quality_report.json` contiene exactamente dos checks, ambos con
+- **THEN** `quality_report.json` contiene exactamente tres checks, todos con
   `"passed": true` y `"failed_records": 0`
 
 ---
@@ -299,23 +377,16 @@ Los controles obligatorios son:
 ### Requirement: Control de calidad por pedido — `refunded_not_exceeds_order`
 
 El pipeline SHALL incluir en `quality_report.json` un tercer check
-`refunded_not_exceeds_order`: para cada pedido confirmado, la suma de sus
-devoluciones en EUR no supera el importe del pedido en EUR.
-`failed_records` cuenta los `order_id` infractores.
+`refunded_not_exceeds_order`: para cada venta, la suma de sus devoluciones
+aceptadas no supera el importe del pedido, en la moneda del pedido.
+`failed_records` cuenta los `order_id` infractores. El exceso ya se rechaza
+antes, así que un fallo de este check indica un error del pipeline.
 
-#### Scenario: Pedido con devoluciones que superan su importe
+#### Scenario: Los excesos rechazados no llegan al control
 
-- **WHEN** el pedido `K-10148` (C022, 100.00 USD × 0.92 = 92.00 EUR) tiene
-  las devoluciones `R-1004` (60.00 USD × 0.92 = 55.20 EUR, 2026-09-05) y
-  `R-1009` (50.00 USD × 0.92 = 46.00 EUR, 2026-09-07); total devuelto =
-  101.20 EUR > 92.00 EUR de pedido
-- **AND** el pedido `K-10155` (80.00 EUR) tiene las devoluciones `R-1013`
-  (70.00 EUR) y `R-1035` (20.00 EUR); total devuelto = 90.00 EUR > 80.00 EUR
+- **WHEN** se procesa el inbox completo, con los excesos de `K-10148` y `K-10155`
 - **THEN** `quality_report.json` tiene el check `refunded_not_exceeds_order`
-  con `"passed": false` y `"failed_records": 2` (K-10148 y K-10155)
-- **AND** el check `refunded_not_exceeds_gross` para C022 tiene
-  `"passed": true` (C022 tiene 466.95 EUR gross vs 126.02 EUR refunded
-  en total — la violación per-pedido queda absorbida a nivel cliente)
+  con `"passed": true` y `"failed_records": 0`
 
 ---
 

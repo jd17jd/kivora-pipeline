@@ -2,7 +2,7 @@
 
 ## 1. Decisiones con el agente
 
-Las decisiones de diseño se especifican en design.md (D1-D13). Aquí se registra
+Las decisiones de diseño se especifican en design.md (D1-D16). Aquí se registra
 quién propuso cada una y por qué se resolvió así, incluyendo las que surgieron
 al revisar la planificación que el agente generó en la fase 2.
 
@@ -29,6 +29,11 @@ Detalle en el Anexo A y en la sección 3 (vuelta 9).
 | **D11**: rechazo de devolución anterior al pedido        | **Yo**, al revisar casos límite          | aceptarla con atribución a `refunded_at`  | no se puede devolver antes de comprar; indica dato corrupto                                                                             |
 | **D12**: rechazo de devolución con fecha futura          | **Yo**, al revisar casos límite          | aceptarla si llega antes del cierre       | dato corrupto; "futuro" se mide por `MAX(_day)` (última carpeta del inbox) para ser determinista                                        |
 | **D13**: lógica en SQL + Python mínimo                   | Agente                                   | implementar la agregación en Python       | coherencia con el patrón del proyecto                                                                                                   |
+| **D14**: rechazo de la devolución que supera el pedido   | Corrección externa                       | avisar solo en el informe (D9)            | K-10148 devolvía 101,20 € de 92 € y K-10155, 90 € de 80 €                                                                               |
+| **D15**: una venta exige un pago cobrado                 | Corrección externa                       | contar todo pedido `confirmed` (A14)      | K-10062 sumaba 99 € con sus dos pagos fallidos y no cuadraba con `daily_sales`                                                          |
+| **D16**: `rejected.csv` recoge todo registro no usado    | Corrección externa                       | descartar duplicados en silencio (D2)     | el ticket pide saber qué registros no se usan y por qué                                                                                 |
+
+D14, D15 y D16 son posteriores a la entrega (2026-12-29) y sustituyen a D9, A14 y D2 en lo que las contradicen.
 
 ---
 
@@ -38,22 +43,23 @@ La configuración está en `.claude/settings.json` y en los scripts de `.claude/
 
 ### Tabla de protecciones
 
-| Mecanismo                                        | Tipo                                  | Qué cubre                                                                                  | Justificación                                                                                                                                                                                                     |
-|--------------------------------------------------|---------------------------------------|--------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `allow: Bash(uv run python tasks.py *)`          | Permiso automático                    | Comandos `run`, `test`, `check`, `acceptance`, `deliver`                                   | Son las operaciones habituales del ciclo de trabajo; pedirlos cada vez ralentiza sin aportar seguridad.                                                                                                           |
-| `allow: Bash(uv run python -m kivora *)`         | Permiso automático                    | Ejecución directa del módulo                                                               | Mismo motivo; el agente lo usa para verificar la salida.                                                                                                                                                          |
-| `allow: Bash(git status/diff/log)`               | Permiso automático                    | Lectura del estado del repo                                                                | Solo lectura; no tiene consecuencias irreversibles.                                                                                                                                                               |
-| `allow: Read(*)`                                 | Permiso automático                    | Lectura de cualquier archivo                                                               | El agente necesita leer código, datos y contratos para razonar.                                                                                                                                                   |
-| `ask: Bash(git commit *)`                        | Confirmación manual                   | Creación de commits                                                                        | Un commit mal etiquetado o prematuro es difícil de deshacer limpiamente; requiere juicio humano.                                                                                                                  |
-| `ask: Bash(git push *)`                          | Confirmación manual                   | Subida al remoto                                                                           | Acción visible para otros y difícil de revertir; siempre requiere aprobación explícita.                                                                                                                           |
-| `deny: pip install / uv add / uv pip install`    | Denegación permanente                 | Instalación de dependencias                                                                | El enunciado restringe las dependencias a stdlib + `tzdata` + `pytest`. Cualquier instalación sería una infracción.                                                                                               |
-| `deny: Write(data/inbox/*), Write(deliveries/*)` | Denegación permanente (capa permisos) | Escritura directa por herramienta `Write`                                                  | Primera línea de defensa contra modificaciones accidentales de los datos de entrada.                                                                                                                              |
-| `PreToolUse` hook `guard_protected_dirs.py`      | Bloqueo duro (hook)                   | Escritura sobre `data/inbox/` y `deliveries/` vía `Edit`, `Write`, `NotebookEdit` y `Bash` | El `deny` por glob no cubre comandos Bash con redirección. El hook inspecciona el tool call en stdin y sale con código 2, impidiendo la acción antes de que se ejecute. Cubre el caso que el permiso no puede.    |
-| `Stop` hook `stop_quality_gate.py`               | Señal de calidad                      | Suite de tests y oráculo de aceptación al cerrar sesión                                    | Garantiza que el agente no deja el trabajo en rojo al finalizar. Ejecuta `tasks.py test` y `tasks.py acceptance`; si `acceptance` aún no existe (fase 4 pendiente), degrada con aviso en lugar de romper el gate. |
+| Mecanismo                                        | Tipo                                  | Qué cubre                                                                                                 | Justificación                                                                                                                                                                                                                 |
+|--------------------------------------------------|---------------------------------------|-----------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `allow: Bash(uv run python tasks.py *)`          | Permiso automático                    | Comandos `run`, `test`, `check`, `acceptance`, `deliver`                                                  | Son las operaciones habituales del ciclo de trabajo; pedirlos cada vez ralentiza sin aportar seguridad.                                                                                                                       |
+| `allow: Bash(uv run python -m kivora *)`         | Permiso automático                    | Ejecución directa del módulo                                                                              | Mismo motivo; el agente lo usa para verificar la salida.                                                                                                                                                                      |
+| `allow: Bash(git status/diff/log)`               | Permiso automático                    | Lectura del estado del repo                                                                               | Solo lectura; no tiene consecuencias irreversibles.                                                                                                                                                                           |
+| `allow: Read(*)`                                 | Permiso automático                    | Lectura de cualquier archivo                                                                              | El agente necesita leer código, datos y contratos para razonar.                                                                                                                                                               |
+| `ask: Bash(git commit *)`                        | Confirmación manual                   | Creación de commits                                                                                       | Un commit mal etiquetado o prematuro es difícil de deshacer limpiamente; requiere juicio humano.                                                                                                                              |
+| `ask: Bash(git push *)`                          | Confirmación manual                   | Subida al remoto                                                                                          | Acción visible para otros y difícil de revertir; siempre requiere aprobación explícita.                                                                                                                                       |
+| `deny: pip install / uv add / uv pip install`    | Denegación permanente                 | Instalación de dependencias                                                                               | El enunciado restringe las dependencias a stdlib + `tzdata` + `pytest`. Cualquier instalación sería una infracción.                                                                                                           |
+| `deny: Write(data/inbox/*), Write(deliveries/*)` | Denegación permanente (capa permisos) | Escritura directa por herramienta `Write`                                                                 | Primera línea de defensa contra modificaciones accidentales de los datos de entrada.                                                                                                                                          |
+| `PreToolUse` hook `guard_protected_dirs.py`      | Bloqueo duro (hook)                   | Escritura sobre `data/inbox/` y `deliveries/` vía `Edit`, `Write`, `NotebookEdit`, `Bash` y `PowerShell`  | El `deny` por glob no cubre comandos Bash con redirección. El hook inspecciona el tool call en stdin y sale con código 2, impidiendo la acción antes de que se ejecute. Cubre el caso que el permiso no puede.                |
+| `Stop` hook `stop_quality_gate.py`               | Bloqueo al terminar (hook)            | Suite de tests y oráculo de aceptación al cerrar sesión                                                   | Impide que el agente termine con la suite en rojo (código 2, un reintento). Ejecuta `tasks.py test` y `tasks.py acceptance`; si `acceptance` aún no existe (fase 4 pendiente), degrada con aviso en lugar de romper el gate.  |
 
 ### Decisiones de diseño
 
-- **Dos capas para `data/inbox/`**: el `deny` en permisos bloquea la herramienta `Write` por glob; el hook `PreToolUse` cubre además `Edit` y comandos Bash con redirección. La redundancia es intencionada: una capa puede esquivarse, las dos juntas no.
+- **Dos capas para `data/inbox/`**: el `deny` en permisos bloquea la herramienta `Write` por glob; el hook `PreToolUse` cubre además `Edit`, Bash y PowerShell. Resuelve cada ruta a absoluta antes de compararla, porque `Edit` y `Write` envían rutas absolutas. En las shells busca texto en el comando, así que no detecta una ruta construida con variables ni lo que haga un script por dentro.
+- **El `Stop` hook bloquea**: si fallan los tests o `acceptance`, sale con código 2 y devuelve el detalle al agente por stderr. Si tras ese bloqueo sigue en rojo, sale con 1: el usuario ve el fallo y se evita un bucle infinito.
 - **Hook escrito en Python stdlib**: coherente con la restricción del proyecto (sin dependencias externas).
 - **Degradación del `Stop` hook**: el oráculo `acceptance` solo existe desde la fase 4. El hook detecta el exit 2 de argparse ("invalid choice") y avisa sin bloquear, para no romper el flujo de trabajo en fases anteriores.
 
@@ -176,31 +182,42 @@ Para D12 se decidió que "fecha de proceso" es `MAX(_day)` (la última carpeta d
 
 ## 4. Trazabilidad
 
-Cada requisito/decisión se cubre con una tarea del plan y un test que falla
-con el código roto (columna "Fallo discriminante"). Oráculo de parada:
-`uv run python tasks.py acceptance`, que ejecuta el pipeline sobre
-`data/inbox/` real y verifica seis escenarios de la spec (fila de C011 el
-2026-09-04, R-1003 en `rejected.csv`, los dos checks de calidad con
-`passed=true`, R-1006 deduplicado, fila de C011 el 2026-09-06 e idempotencia).
+Una sola tabla para KIV-101 y KIV-102. "Escenario" es el nombre exacto en
+`openspec/specs/customer-metrics/spec.md`; "—" indica un requisito sin escenario
+propio. "Tarea" es la del `tasks.md` de cada change; "Corr." marca lo añadido
+tras la corrección del 2026-12-29. Con ✔ en "Acc." lo comprueba además
+`uv run python tasks.py acceptance` sobre el inbox real.
 
-| Tarea | Decisión                              | Test                                        | Fallo discriminante                                           |
-|-------|---------------------------------------|---------------------------------------------|---------------------------------------------------------------|
-| 2.5   | D8: refund sobre pedido no confirmado | `test_refund_on_cancelled_order`            | R-1005 suma a C014 o no se rechaza                            |
-| 2.6   | D10: importe negativo                 | `test_negative_amount_rejected`             | R-NEG suma a `refunded_amount` o no aparece en `rejected.csv` |
-| 2.7   | D11: fecha anterior al pedido         | `test_refund_before_order_rejected`         | R-EARLY suma a métricas o aparece con reason incorrecta       |
-| 2.8   | D12: fecha futura                     | `test_refund_future_date_rejected`          | R-FUTURE suma a métricas o aparece con reason incorrecta      |
-| 3.2   | D1: fecha del evento                  | `test_refund_date_attribution`              | agrupa refunds por `created_at` del pedido                    |
-| 3.3   | D1 + join sin multiplicación          | `test_multi_refunds_no_join_multiplication` | el join multiplica filas del pedido                           |
-| 3.4   | D2: dedup cross-day                   | `test_cross_day_order_dedup`                | K-10060 contado dos veces                                     |
-| 3.5   | A7: solo confirmed                    | `test_cancelled_order_excluded`             | K-10149 cancelled entra en métricas                           |
-| 3.6   | D5: conversión por moneda del pedido  | `test_refund_currency_conversion`           | usa importe crudo sin convertir                               |
-| 3.7   | A4/D4: UNKNOWN                        | `test_unknown_country`                      | fila omitida o `country=NULL`                                 |
-| 3.8   | D6: `last_purchase_date` global       | `test_last_purchase_date_global`            | MAX solo del día → NULL en fila sin pedidos                   |
-| 3.9   | D7: redondeo coherente                | `test_rounding_consistency`                 | `net ≠ gross − refunded` en aritmética decimal                |
-| 4.3   | Formato CSV                           | `test_output_format`                        | coma decimal o fecha sin cero de relleno                      |
-| 4.4   | `rejected.csv` cabecera sola          | `test_rejected_header_only`                 | fichero inexistente o con datos con inbox limpio              |
-| 5.3   | D9: control de calidad por pedido     | `test_quality_refund_exceeds_order`         | K-10148 no se marca como violación                            |
-| 6.2   | Idempotencia                          | `test_pipeline_idempotent`                  | la segunda ejecución duplica filas                            |
+| Ticket | Escenario | Tarea | Decisión | Test | Fallo que detecta | Acc. |
+|---|---|---|---|---|---|---|
+| KIV-101 | Día sin refunds.json | | | `test_missing_refunds_file` | el pipeline aborta o crea devoluciones | |
+| KIV-101 | refund_id duplicado en dos días | Corr. | D2, D16 | `test_load_refunds`, `test_rejected_lists_every_unused_record` | R-1006 cuenta dos veces o su copia desaparece | ✔ |
+| KIV-101 | Devolución en GBP (moneda del pedido) | 3.6 | D5 | `test_refund_currency_conversion`, `test_staging_refunds` | usa el importe sin convertir | |
+| KIV-101 | Pedido confirmado sin pago cobrado | Corr. | D15 | `test_unpaid_order_is_not_a_sale` | K-10062 suma 99 € a C024 | ✔ |
+| KIV-101 | Coherencia con daily_sales | Corr. | D15 | `test_metrics_match_daily_sales` | las dos tablas usan definiciones de venta distintas | ✔ |
+| KIV-101 | Devolución de un pedido sin cobrar (hipotético) | Corr. | D15 | `test_refund_on_unpaid_order_rejected` | se acepta la devolución de algo no pagado | |
+| KIV-101 | Fila de métricas para C011 el 2026-09-04 | | | `test_daily_customer_metrics` | bruto, devuelto o neto incorrectos | ✔ |
+| KIV-101 | `last_purchase_date` en fila de solo-devolución | 3.8 | D6 | `test_last_purchase_date_global` | fecha vacía en días sin pedidos | |
+| KIV-101 | Métricas del día 2026-09-04 para C011 | 3.2 | D1 | `test_refund_date_attribution` | la devolución cae en el día del pedido | ✔ |
+| KIV-101 | Múltiples devoluciones sobre el mismo pedido | 3.3, Corr. | D1 | `test_multi_refunds_no_join_multiplication`, `test_second_partial_refund_exact` | el join duplica pedidos, o R-1007 (15,50 €) falta o cae en otro día | ✔ |
+| KIV-101 | Devolución sin pedido asociado | | D3 | `test_refund_on_cancelled_order`, `test_staging_rejected` | R-1003 no se rechaza o cambia su motivo | ✔ |
+| KIV-101 | Pedido cancelado y versiones descartadas | 3.5, Corr. | D16 | `test_cancelled_order_excluded`, `test_rejected_lists_every_unused_record` | K-10149 suma, o un descarte no deja constancia | ✔ |
+| KIV-101 | Devolución que supera el importe pendiente | Corr. | D14 | `test_excess_refunds_rejected`, `test_rejected_excess_does_not_consume_order` | R-1009 o R-1035 suman, o se rechaza una devolución que cabía | ✔ |
+| KIV-101 | Devolución sobre pedido cancelado | 2.5 | D8 | `test_refund_on_cancelled_order` | R-1005 suma a C014 o no se rechaza | ✔ |
+| KIV-101 | Devolución con importe negativo (hipotético) | 2.6 | D10 | `test_negative_amount_rejected` | R-NEG suma o no aparece en `rejected.csv` | |
+| KIV-101 | Devolución anterior al pedido (hipotético) | 2.7 | D11 | `test_refund_before_order_rejected` | R-EARLY suma o lleva otro motivo | |
+| KIV-101 | Devolución con fecha futura (hipotético) | 2.8 | D12 | `test_refund_future_date_rejected` | R-FUTURE suma o lleva otro motivo | |
+| KIV-101 | Informe sin incidencias | | | `test_quality_report`, `test_quality_report_fail` | un control falla con datos limpios o no salta con datos malos | ✔ |
+| KIV-101 | Los excesos rechazados no llegan al control | 5.3, Corr. | D9, D14 | `test_quality_refund_exceeds_order` | el exceso vuelve a entrar en la tabla | ✔ |
+| KIV-101 | Ejecución repetida produce el mismo resultado | 6.2 | | `test_pipeline_idempotent` | la segunda ejecución cambia la salida | ✔ |
+| KIV-101 | — Pedido repetido entre días | 3.4 | | `test_cross_day_order_dedup` | K-10060 cuenta dos veces | |
+| KIV-101 | — Cliente sin país | 3.7 | D4 | `test_unknown_country` | fila omitida o país vacío | |
+| KIV-101 | — Redondeo coherente | 3.9 | D7 | `test_rounding_consistency` | el neto no es bruto menos devuelto | |
+| KIV-101 | — Formato de salida | 4.3 | | `test_output_format` | coma decimal o fecha mal formada | |
+| KIV-101 | — `rejected.csv` sin descartes | 4.4 | | `test_rejected_header_only` | fichero ausente o con filas de más | |
+| KIV-102 | Devolución en formato nuevo con `refund_amount` y `reason` | | | `test_new_format_refund_in_staging`, `test_new_format_refund_in_daily_metrics`, `test_new_format_reason_ignored` | `KeyError: 'amount'`, importe perdido o `reason` en la salida | |
+| KIV-102 | Conviven ambos formatos en el mismo inbox | | | `test_both_formats_coexist_old_figures_unchanged` | cambian las cifras de los días 04–07 | |
+| KIV-102 | — Formato nuevo en otra moneda | | D5 | `test_new_format_refund_currency_conversion` | R-1044 no se convierte de GBP | |
 
 ---
 
@@ -307,6 +324,31 @@ sin errores; salida idempotente entre ejecuciones.
 
 ---
 
+### Corrección externa (2026-12-29)
+
+La corrección señaló fallos que ni la revisión ni la suite habían detectado. Se
+cambió:
+
+- **Ventas sin cobrar (D15) y exceso de devolución (D14).** En los diez días, el
+  bruto de `daily_customer_metrics` baja 99,00 € y lo devuelto, 66,00 €;
+  `daily_sales` y `top_customers` no cambian.
+- **`rejected.csv` completo (D16):** pasa de 3 a 16 filas.
+- **Hooks:** el de protección dejaba pasar rutas absolutas y PowerShell, y el de
+  `Stop` nunca bloqueaba. `tests/test_hooks.py` cubre los dos.
+- **K-10068:** su segunda devolución (15,50 €) se comprueba con valor exacto en un
+  test y en `acceptance`, que antes aceptaba cualquier importe mayor.
+
+**Verificación:** `uv run python tasks.py test` → **75 passed**; `check` y
+`acceptance` sin errores. De esos tests, 27 fallan con el código anterior.
+
+**Pendiente** (hallazgos de la misma revisión sin efecto en los datos actuales):
+un `created_at` vacío o una devolución sin `currency` detienen el pipeline; una
+devolución del último día se rechaza como futura si ese día no trae pedidos; el
+país se elige por orden alfabético si un cliente cambia de país; los importes
+negativos de pedidos no se rechazan; y los hooks se lanzan con ruta relativa.
+
+---
+
 ## 7. Qué haría distinto
 
 - **Probar los contratos, no solo los tickets.** El trabajo se concentró en la
@@ -334,9 +376,10 @@ sin errores; salida idempotente entre ejecuciones.
 ## Anexo A: Revisión del plan de la fase 2 (`add-customer-metrics`)
 
 Material de apoyo citado por las secciones 1 y 3. Revisión crítica del borrador
-generado por el agente en el change `add-customer-metrics`. Todos los cambios son correcciones de datos
-incorrectos o mejoras de claridad; no hubo cambios de alcance ni de
-decisiones de diseño.
+generado por el agente en el change `add-customer-metrics`. En la fase 2 la
+revisión se quedó en correcciones de datos y de claridad (filas 1 a 6): no
+cuestionó el alcance ni el diseño, y ese fue su fallo. Los cambios de fondo
+llegaron después y se recogen en la segunda tabla.
 
 | # | Artefacto | Qué se cambió | Por qué |
 |---|---|---|---|
@@ -346,3 +389,14 @@ decisiones de diseño.
 | 4 | `specs/customer-metrics/spec.md` | Movida la tabla de ejemplo de Pablo Vidal del cuerpo del requisito "estructura de salida" al interior del escenario, para pasar `openspec validate --strict` (límite de 500 caracteres en el texto del requisito). | Exigencia del validador. |
 | 5 | `design.md` | Añadidos ejemplos concretos con datos reales (o hipotéticos marcados) a las decisiones D1–D5 para ilustrar el comportamiento esperado. | Mejora de claridad solicitada durante la revisión. |
 | 6 | `openspec/config.yaml` | Corregida regla YAML mal formateada en `rules.proposal[2]` (`:` sin comillas generaba un mapping). | Warning del CLI al ejecutar cualquier comando OpenSpec. |
+
+**Cambios de alcance y de diseño posteriores al borrador**
+
+| Cuándo | Tipo | Qué decía el plan | Qué se cambió |
+|---|---|---|---|
+| Fase 4 (2026-12-23) | Diseño | D5: convertir con la moneda de la devolución | Se convierte con la moneda del pedido, que es la que indica el ticket |
+| Fase 4 (2026-12-23) | Alcance | Solo se rechazaba la devolución sin pedido | Se añaden los rechazos D8 (pedido cancelado) y D10–D12 (importe negativo, fecha anterior y fecha futura) |
+| Fase 4 (2026-12-23) | Alcance | Dos controles de calidad | Se añade el control por pedido (D9) |
+| Corrección (2026-12-29) | Diseño | Todo pedido `confirmed` era venta | D15: hace falta un pago cobrado, con una definición única para las tres tablas |
+| Corrección (2026-12-29) | Diseño | El exceso de devolución se sumaba y se avisaba | D14: se rechaza la devolución que supera el pedido |
+| Corrección (2026-12-29) | Alcance | Duplicados y cancelados se descartaban en silencio | D16: quedan en `rejected.csv` |

@@ -59,7 +59,7 @@ A partir de `data/inbox/` y de los tipos de cambio de `data/reference/`, el  pip
 | `daily_sales.csv`            | Ventas por día y país, en EUR. Contrato: [`docs/data-contracts/daily_sales.md`](docs/data-contracts/daily_sales.md). | Dirección Comercial           |
 | `top_customers.csv`          | Los diez clientes que más han comprado, en EUR.                                                                      | Dirección Comercial           |
 | `daily_customer_metrics.csv` | Por cliente y día: pedidos, importe bruto, devuelto y neto, nº de devoluciones y fecha de la última compra, en EUR.  | Finanzas (Control de Gestión) |
-| `rejected.csv`               | Registros descartados (moneda no convertible, importe nulo, devoluciones inválidas…) con su motivo.                  | Equipo de datos               |
+| `rejected.csv`               | Todo registro no usado (cancelados, sin cobrar, duplicados, devoluciones inválidas…) con su motivo.                  | Equipo de datos               |
 | `quality_report.json`        | Resultado de los controles de calidad sobre la salida.                                                               | Equipo de datos               |
 
 
@@ -74,10 +74,10 @@ A partir de `data/inbox/` y de los tipos de cambio de `data/reference/`, el  pip
 |------------------------------|----------------------------------|-------------------------------------------------------------------------------------|
 | 1. Arranque                  | `kivora/__main__.py:19-27`       | Lee los argumentos y arranca el pipeline                                            |
 | 2. Base de datos             | `kivora/pipeline.py:91-95`       | Crea la base SQLite y registra `madrid_date` (UTC → `Europe/Madrid`)                |
-| 3. Ingesta raw               | `kivora/ingest.py:20-36`         | Carga pedidos, clientes y pagos de cada día como texto                              |
-| 4. Ingesta de devoluciones   | `kivora/ingest.py:38-60`         | Carga `refunds.json`, deduplicando por `refund_id`                                  |
-| 5. Carga de referencia       | `kivora/ingest.py:62-66`         | Carga los tipos de cambio (`fx_rates.csv`)                                          |
-| 6. Staging                   | `sql/staging.sql`                | Deduplica, castea tipos y rechaza pedidos sin moneda convertible o importe nulo     |
+| 3. Ingesta raw               | `kivora/ingest.py:20-35`         | Carga pedidos, clientes y pagos de cada día como texto                              |
+| 4. Ingesta de devoluciones   | `kivora/ingest.py:38-54`         | Carga `refunds.json`, en formato antiguo o nuevo                                    |
+| 5. Carga de referencia       | `kivora/ingest.py:57-62`         | Carga los tipos de cambio (`fx_rates.csv`)                                          |
+| 6. Staging                   | `sql/staging.sql`                | Deduplica, define las ventas válidas (`stg_sales`) y registra lo descartado         |
 | 7. `daily_sales`             | `sql/daily_sales.sql`            | Ventas por día y país en EUR (día en Madrid, país `UNKNOWN` si falta)               |
 | 8. `top_customers`           | `sql/top_customers.sql`          | Top 10 de clientes por compra, en EUR                                               |
 | 9. Staging de devoluciones   | `sql/staging_refunds.sql`        | Valida las devoluciones y las convierte a EUR; las inválidas se rechazan            |

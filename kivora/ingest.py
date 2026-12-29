@@ -36,25 +36,20 @@ def load_inbox(conn, inbox):
 
 
 def load_refunds(conn, inbox):
-    """Load refunds.json from each inbox day into raw_refunds, dedup by refund_id."""
+    """Load refunds.json from each inbox day into raw_refunds (duplicates are handled in SQL)."""
     _create(conn, "raw_refunds", ["refund_id", "order_id", "refunded_at", "amount", "currency", "_day"])
-    seen = set()
     for day in sorted(p for p in Path(inbox).iterdir() if p.is_dir()):
         path = day / "refunds.json"
         if not path.exists():
             continue
         for r in json.loads(path.read_text(encoding="utf-8")):
-            rid = r["refund_id"]
-            if rid in seen:
-                continue
-            seen.add(rid)
             # El importe viene en `refund_amount` (formato nuevo, desde 2026-09-08)
             # o en `amount` (formato antiguo); se normaliza a la columna `amount`.
             # El campo `reason` del formato nuevo se ignora.
             amount = r.get("refund_amount", r.get("amount"))
             conn.execute(
                 "INSERT INTO raw_refunds VALUES (?, ?, ?, ?, ?, ?)",
-                [rid, r["order_id"], r["refunded_at"], amount, r["currency"], day.name],
+                [r["refund_id"], r["order_id"], r["refunded_at"], amount, r["currency"], day.name],
             )
     conn.commit()
 

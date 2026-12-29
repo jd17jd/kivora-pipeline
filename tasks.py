@@ -159,18 +159,34 @@ def acceptance(_):
         if not c011_06:
             fail("C011 2026-09-06", "row not found in daily_customer_metrics.csv")
         else:
-            actual = c011_06[0].get("refunded_amount", "")
-            if float(actual) < 15.50 - 0.01:
-                fail("C011 2026-09-06", f"refunded_amount: expected >=15.50, got {actual!r}")
+            for col, expected in (("refunded_amount", "15.50"), ("refunds_count", "1")):
+                actual = c011_06[0].get(col)
+                if actual != expected:
+                    fail("C011 2026-09-06", f"{col}: expected {expected!r}, got {actual!r}")
 
-        # Scenario: R-1003 rechazada (order not found: K-19999)
-        r1003 = [r for r in rejected if r.get("record_id") == "R-1003"]
-        if not r1003:
-            fail("R-1003 rejected", "R-1003 not found in rejected.csv")
-        else:
-            reason = r1003[0].get("reason", "")
-            if "K-19999" not in reason:
-                fail("R-1003 rejected", f"reason should reference K-19999, got {reason!r}")
+        # Scenarios: registros rechazados, cada uno con su motivo exacto
+        reasons = {(r.get("source"), r.get("record_id"), r.get("reason")) for r in rejected}
+        for row in (
+            ("refunds", "R-1003", "order not found: K-19999"),
+            ("refunds", "R-1005", "order not confirmed: K-10149 (status=cancelled)"),
+            ("refunds", "R-1006", "duplicate record"),
+            ("refunds", "R-1009", "refund exceeds order: K-10148"),
+            ("refunds", "R-1035", "refund exceeds order: K-10155"),
+            ("orders", "K-10062", "no captured payment"),
+            ("orders", "K-10149", "order cancelled"),
+            ("orders", "K-10060", "duplicate record"),
+            ("orders", "K-10151", "superseded by newer version"),
+        ):
+            if row not in reasons:
+                fail("rejected.csv", f"missing row {','.join(row)}")
+
+        # Scenario: el bruto y los pedidos coinciden con daily_sales
+        sales = read_csv(out / "daily_sales.csv")
+        for col in ("orders_count", "gross_amount"):
+            in_metrics = sum(float(r[col]) for r in metrics)
+            in_sales = sum(float(r[col]) for r in sales)
+            if abs(in_metrics - in_sales) > 0.005:
+                fail("coherencia con daily_sales", f"{col}: metrics {in_metrics:.2f}, daily_sales {in_sales:.2f}")
 
         # Scenario: R-1006 deduplicado — solo un cómputo para C028 el 2026-09-05
         c028_05 = [r for r in metrics if r["metric_date"] == "2026-09-05" and r["customer_id"] == "C028"]
@@ -182,8 +198,7 @@ def acceptance(_):
             except ValueError:
                 fail("R-1006 dedup", f"refunded_amount not numeric: {actual!r}")
 
-        # Scenario: quality_report.json — 3 checks; los dos primeros pasan,
-        # el tercero (refunded_not_exceeds_order) falla con 2 infractores: K-10148 y K-10155
+        # Scenario: quality_report.json — los 3 checks pasan (el exceso ya está en rejected.csv)
         with open(out / "quality_report.json", encoding="utf-8") as fh:
             report = json.load(fh)
         checks_list = report.get("checks", [])
@@ -192,8 +207,7 @@ def acceptance(_):
         expected = {
             "net_equals_gross_minus_refunded": (True, 0),
             "refunded_not_exceeds_gross": (True, 0),
-            # K-10148: 101.20 EUR > 92.00 EUR; K-10155: 90.00 EUR > 80.00 EUR
-            "refunded_not_exceeds_order": (False, 2),
+            "refunded_not_exceeds_order": (True, 0),
         }
         for chk in checks_list:
             name = chk.get("name")

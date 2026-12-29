@@ -68,15 +68,15 @@ def _write_quality_report(conn, out):
     bad_refund = sum(1 for _, gross, refunded, _ in rows if refunded > gross + 0.005)
     checks.append({"name": "refunded_not_exceeds_gross", "passed": bad_refund == 0, "failed_records": bad_refund})
 
-    # Check 3: per order total refunded EUR <= order amount EUR (D10)
+    # Check 3: per order total refunded <= order amount, in the order currency (D9).
+    # staging_refunds.sql ya rechaza el exceso (D14): si esto falla, hay una regresión.
     bad_order = conn.execute(
         "SELECT COUNT(*) FROM ("
         "  SELECT r.order_id"
         "  FROM stg_refunds r"
-        "  JOIN stg_orders o ON o.order_id = r.order_id"
-        "  JOIN ref_fx_rates fx ON fx.currency = o.currency"
+        "  JOIN stg_sales s ON s.order_id = r.order_id"
         "  GROUP BY r.order_id"
-        "  HAVING SUM(r.amount_eur) > ROUND(o.total_amount * CAST(fx.rate_to_eur AS REAL), 2) + 0.005"
+        "  HAVING SUM(r.amount) > s.total_amount + 0.005"
         ")"
     ).fetchone()[0]
     checks.append({"name": "refunded_not_exceeds_order", "passed": bad_order == 0, "failed_records": bad_order})
